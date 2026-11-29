@@ -1,0 +1,11 @@
+# SecOps の定期チェック。毎日 06:30（CI の混雑を避ける）。
+[Unit]
+Description=Daily SecOps check for Mirai SF
+
+[Timer]
+OnCalendar=*-*-* 06:30:00
+RandomizedDelaySec=10min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
