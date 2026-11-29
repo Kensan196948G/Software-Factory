@@ -1,0 +1,14 @@
+# SecOps の定期チェック（秘密情報スキャン + 依存監査）。2026-11-29 追加。
+# 失敗は oneshot の failed として残り、OnFailure でローカル記録される（runbook §10）。
+# 検査は CI と同じ入口（scripts/secret-scan.mjs / pnpm audit）を使う。
+[Unit]
+Description=Mirai SF SecOps check (secret scan + dependency audit)
+After=network.target
+OnFailure=mirai-sf-onfailure@%n.service
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/.nvm/versions/node/v22.22.3/bin:/usr/local/bin:/usr/bin:/bin
+Environment=MIRAI_SF_SECOPS_STATE_DIR=%h/.local/state/mirai-sf
+WorkingDirectory=%h/Projects/Software-Factory-Project
+ExecStart=/bin/bash %h/Projects/Software-Factory-Project/scripts/ops/secops-check.sh
