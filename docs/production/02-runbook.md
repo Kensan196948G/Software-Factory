@@ -119,11 +119,11 @@ journalctl --user -u mirai-sf-prod-backup -u mirai-sf-prod-restore-drill -n 40 -
 
 **本番 release は exact-main CI 成功が必須**（2026-11-05 追加）。`prod-release.sh`（→ `release.sh`）は main に含まれることを確認した後、解決した 40 桁 SHA で `scripts/ops/check-release-ci.mjs` を実行し、その SHA の push/main `ci.yml` の最新 attempt と必須 job（quality / e2e / docker）が成功していなければ、リリース成果物・DB・サービスを変更せずに終了する（変更は `git fetch` による refs 更新のみ）。
 
-| ゲートの結果                                               | 本番 release の終了コード | 対応                                                     |
-| ---------------------------------------------------------- | ------------------------- | -------------------------------------------------------- |
-| 0（確認済み）                                              | 展開へ進む                | —                                                        |
+| ゲートの結果                                                      | 本番 release の終了コード | 対応                                                     |
+| ----------------------------------------------------------------- | ------------------------- | -------------------------------------------------------- |
+| 0（確認済み）                                                     | 展開へ進む                | —                                                        |
 | 75（run 未作成・実行中・attempt が cancelled/stale・再 run race） | 75（配備しない）          | CI の完了を待って同じ SHA で再実行する                   |
-| 1（失敗・必須 job 欠落/skipped・API 情報不足・照会エラー） | 1（配備しない）           | CI を直して main へ入れ直す。`gh auth status` も確認する |
+| 1（失敗・必須 job 欠落/skipped・API 情報不足・照会エラー）        | 1（配備しない）           | CI を直して main へ入れ直す。`gh auth status` も確認する |
 
 - `--dry-run` でもゲートを照会し、結果を `[dry-run] exact-main CI ゲート: …` として表示するだけ（終了コードには反映しない）。配備前の確認に使う。
 - override / bypass のフラグ・環境変数は無い（fail-closed）。`MIRAI_SF_RELEASE_CI_GATE=0` を渡しても、`prod-release.sh` と本番ホーム（`*-prod`）では無効化できない。
@@ -141,7 +141,6 @@ pnpm ops:prod:acceptance <SHA> --base-url http://127.0.0.1:8782 --db mirai_sf \
   --unit mirai-sf-api.service --state-dir ~/.local/state/mirai-sf \
   --expect-environment staging --skip-offsite
 ```
-
 
 | #   | 確認                                       | 期待                                                        |
 | --- | ------------------------------------------ | ----------------------------------------------------------- |
@@ -176,6 +175,11 @@ pnpm ops:prod:rollback <戻し先SHA>
 
 - DB は戻さない（migration は additive のみ）。戻す必要がある場合は「別DBへ復元 → 検証 → 切替」。
 - 直前のリリースが残っていることを確認する（自動削除はしない）。
+- **戻し先の `node_modules` が揃っていることを必ず確認する**（2026-11-29 の演習で判明）。
+  依存ディレクトリが失われたリリースへ戻すと `Cannot find package 'fastify'` で起動しない。
+  不足している場合は `cd <release> && pnpm install --frozen-lockfile --prod` で復旧してから切り替える。
+- `previous` ポインタは常に存在するとは限らない。切戻し先は **SHA を明示**して指定する。
+- 演習は Staging で先に実施し、`healthz` の commit が戻し先と一致することを確認する。
 
 ## 7. 監視
 
@@ -249,10 +253,10 @@ cat ~/.local/state/mirai-sf-prod/healthcheck.json                          # ok=
 
 ### 8.1 公開記録
 
-| 日時 (JST)    | 操作                       | 承認（Y/N と決定者） | commit   | 結果・実測                                                                                                                                     |
-| ------------- | -------------------------- | -------------------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| 2026-11-03 18:13 | DNS CNAME 作成（公開）     | **Y**（所有者）      | 66ea4a3  | `302` → Access ログイン（aud `7f7129ce…` 一致）。`/`・`/login`・`/api/auth/me`・`/healthz` のすべてで未認証は 302。tunnel 4 コネクション。 |
-| 2026-11-03 18:13 | 誤トンネルへの CNAME を修正 | —                    | 66ea4a3  | 初回 `route dns mirai-sf-prod` が既定 config の `onegate`（a423aa88…・0 コネクション）を指した。24 秒後に `--overwrite-dns` + トンネル ID 明示で本番へ修正。onegate は接続が無く到達不能、Access はホスト名単位で有効のため情報露出なし。 |
+| 日時 (JST)       | 操作                        | 承認（Y/N と決定者） | commit  | 結果・実測                                                                                                                                                                                                                                |
+| ---------------- | --------------------------- | -------------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 2026-11-03 18:13 | DNS CNAME 作成（公開）      | **Y**（所有者）      | 66ea4a3 | `302` → Access ログイン（aud `7f7129ce…` 一致）。`/`・`/login`・`/api/auth/me`・`/healthz` のすべてで未認証は 302。tunnel 4 コネクション。                                                                                                |
+| 2026-11-03 18:13 | 誤トンネルへの CNAME を修正 | —                    | 66ea4a3 | 初回 `route dns mirai-sf-prod` が既定 config の `onegate`（a423aa88…・0 コネクション）を指した。24 秒後に `--overwrite-dns` + トンネル ID 明示で本番へ修正。onegate は接続が無く到達不能、Access はホスト名単位で有効のため情報露出なし。 |
 
 ### 8.2 公開前の最終確認（1 行で取る）
 
@@ -304,16 +308,16 @@ systemctl --user --failed
 
 `scripts/ops/rto-drill.sh`（`pnpm ops:prod:rto-drill`）は、本番を止めずに「検知→判断→別DBへ最新の R2 dump を復元→検証→切替判断」までの所要時間を段階ごとに計測するリハーサル（2026-11-05 追加。実施は Lead）。
 
-| 段階              | 内容                                                                                                                                         |
-| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| `detect`          | 監視の状態（prod の `healthcheck.json`・`alerts.jsonl`）を読む。訓練では実行開始（宣言）を検知時刻とする                                     |
-| `decide`          | current リリース・最新の R2 送信記録・一時ポート・一時DB名（`mirai_sf_rto_<ts>`）を確定。前提が欠けていればここで止まる                      |
-| `fetch`           | R2 から dump と manifest を取得し、送信記録の SHA-256・サイズと照合（`offsite-drill` と同等）。`--local` ならローカルの最新 dump             |
-| `restore`         | 一時DBを作って `pg_restore`                                                                                                                  |
-| `verify`          | manifest（件数・監査ログ末尾ハッシュ）との完全一致と `scripts/db.ts verify`（ハッシュ連鎖）                                                  |
+| 段階              | 内容                                                                                                                                                                                            |
+| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `detect`          | 監視の状態（prod の `healthcheck.json`・`alerts.jsonl`）を読む。訓練では実行開始（宣言）を検知時刻とする                                                                                        |
+| `decide`          | current リリース・最新の R2 送信記録・一時ポート・一時DB名（`mirai_sf_rto_<ts>`）を確定。前提が欠けていればここで止まる                                                                         |
+| `fetch`           | R2 から dump と manifest を取得し、送信記録の SHA-256・サイズと照合（`offsite-drill` と同等）。`--local` ならローカルの最新 dump                                                                |
+| `restore`         | 一時DBを作って `pg_restore`                                                                                                                                                                     |
+| `verify`          | manifest（件数・監査ログ末尾ハッシュ）との完全一致と `scripts/db.ts verify`（ハッシュ連鎖）                                                                                                     |
 | `api`             | current リリースの API を一時DB・`127.0.0.1:8789`（`MAIL_MODE=off`）で起動し、`/healthz` が `status=ok`・`db.ok=true`・commit 一致・`environment=production` になるまで（プロキシを経由しない） |
-| `switch_decision` | 切替判断の記録だけ（本番の切替・DNS・Access・サービスは変更しない）                                                                          |
-| `cleanup`         | 一時 API を停止し、一時DBを削除（名前が `mirai_sf_rto_` で始まり本番DB名と異なることを検査してから DROP）                                    |
+| `switch_decision` | 切替判断の記録だけ（本番の切替・DNS・Access・サービスは変更しない）                                                                                                                             |
+| `cleanup`         | 一時 API を停止し、一時DBを削除（名前が `mirai_sf_rto_` で始まり本番DB名と異なることを検査してから DROP）                                                                                       |
 
 ```bash
 cd /mnt/storage/Software-Factory/Software-Factory
@@ -336,3 +340,64 @@ pnpm ops:prod:rto-drill --local
 - 一時ポートは既定 8789（`MIRAI_SF_RTO_PORT`）。8781/8782/8783 と使用中のポートは拒否する。
 - **範囲**: これは「復元して検証し、切替できると判断するまで」の計測。本番の受付停止・切替・Access 確認・受付再開は含まない。全体の RTO（検知から受付再開まで）は、この結果に切替手順（§6 の rollback・§3 の切替）の実測を足して見積もる。結果は `docs/production/07-slo-and-measurement.md` の RTO 欄へ記録する。
 - 検証: `pnpm test:ops`（`scripts/ops/tests/rto-drill.test.sh`。偽 pg クライアント・偽 wrangler・偽 API で、DB 名ガード・dry-run・各段階・失敗時の後片付けを確認）。
+
+## 11. Access・ロール・タイマーの運用（2026-11-29 追加）
+
+Cloudflare Access の許可と、アプリ内の利用者・ロール、監視タイマーの正本と手順をまとめる。
+秘密値（トークン・パスワード）とメールアドレスは**画面・ログ・リポジトリに出さない**。
+
+### 11-1. Access の許可（ログインできる人）
+
+- 正本は Cloudflare Access のアプリケーションポリシー（本番 `sf-prod` / Staging `sf`）。
+- 対象者はメールの個別指定のみ。`@mirai-const.co.jp` のドメイン全体許可は**使わない**。
+- 変更は次の順で行う（作業端末のローカルスクリプト。値は 0600 のファイルからのみ読む）:
+
+```bash
+# 1) 許可する5名（本番3承認者+責任者+利用者）を 0600 で定義
+node ~/.local/share/mirai-sf/ops/setup-access-emails.mjs
+# 2) 差分確認 → 適用
+node ~/.local/share/mirai-sf/ops/apply-access-emails.mjs --check
+node ~/.local/share/mirai-sf/ops/apply-access-emails.mjs --apply
+```
+
+- API トークンは `~/.config/mirai-sf/cloudflare-access-token`（0600、`Access: Apps and Policies: Edit`）に置く。
+- 適用後は**許可リスト外の社内アカウントがログインできなくなる**。変更前に必ず対象者を確認する。
+
+### 11-2. アプリ側の許可リスト（二重ゲート）
+
+- `~/.config/mirai-sf/{preview,prod}.conf` の `ACCESS_ALLOWED_EMAILS` と `ACCESS_ALLOWED_DOMAIN`。
+- Access と**同じ集合**に揃える。ドメイン許可は空にする。変更後は API を再起動する。
+
+```bash
+node ~/.local/share/mirai-sf/ops/align-app-allowlist.cjs --env prod --check
+node ~/.local/share/mirai-sf/ops/align-app-allowlist.cjs --env prod --apply
+systemctl --user restart mirai-sf-prod-api
+```
+
+### 11-3. 利用者とロール（アプリ内）
+
+- ロールは `requester`（利用者）/ `desk`（管理）/ `approver`（承認）。
+- 棚卸し（読み取りのみ・メールは伏字）:
+
+```bash
+NODE_PATH=<repo>/node_modules node ~/.local/share/mirai-sf/ops/db-role-inventory.cjs --env prod
+```
+
+- 整備（作成・有効化・ロール付与。既存の対象外利用者は無効化する）:
+
+```bash
+NODE_PATH=<repo>/node_modules node ~/.local/share/mirai-sf/ops/provision-roles.cjs --env prod --check
+NODE_PATH=<repo>/node_modules node ~/.local/share/mirai-sf/ops/provision-roles.cjs --env prod --apply
+```
+
+### 11-4. タイマー（2026-11-29 に有効化）
+
+| タイマー                                                         | 周期            | 内容                                      |
+| ---------------------------------------------------------------- | --------------- | ----------------------------------------- |
+| `mirai-sf-healthcheck.timer` / `mirai-sf-prod-healthcheck.timer` | 5 分            | 外形監視（healthz・DB・バックアップ鮮度） |
+| `mirai-sf-prod-backup.timer`                                     | 毎時            | 本番バックアップ＋オフサイト送信          |
+| `mirai-sf-backup.timer`                                          | 毎日 02:30      | Staging バックアップ                      |
+| `mirai-sf-restore-drill.timer`                                   | 毎週 日曜 03:30 | Staging 復元訓練                          |
+| `mirai-sf-prod-restore-drill.timer`                              | 毎週 日曜 04:30 | 本番復元訓練                              |
+
+- いずれも `Persistent=true` のため、**長期間止めた後に有効化すると即時実行される**。有効化前に負荷と時間帯を確認する。
