@@ -88,6 +88,8 @@ journalctl --user -u <unit> --since "<日時>" --until "<日時>" --no-pager -o 
   通知は未実施（`43` P2-5、`07` §5）。これらは MTTD-監視・MTTD-認知を短くするが、運用変更なので別の作業とする。
 - プールのエラーは記録するだけで、アラートにはならない（本番 API に `OnFailure` が無いため `alerts.jsonl` にも残らない）。
   記録は `journalctl --user -u mirai-sf-prod-api` を見るまで気づけない。
+- SIGTERM の graceful close 中に `app.close()` / `closePool()` が reject した場合、`isShuttingDown` が真のため握りつぶされ、
+  プロセスが即座に exit しない可能性がある（systemd の `TimeoutStopSec` まで残る）。次バッチで close のエラーだけは記録して exit する形を検討する。
 
 ## 4. 限界と未決定
 
