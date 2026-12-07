@@ -1,0 +1,46 @@
+# 依存監査と秘密スキャンの定期実行（毎週月曜 06:00 JST）。
+#
+# 目的: systemd からの `pnpm audit` は registry に到達できないため（docs/production/63 の残課題）、
+# 正規ゲートである CI と同じ入口を定期でも回し、依存の既知脆弱性と秘密の混入を週次で確認する。
+#
+# 失敗は GitHub Actions の failed として残す（外部通知は未実装。docs/production/66 を参照）。
+# required checks には含めない（PR をブロックしない。PR の必須チェックは ci.yml の quality/e2e/docker）。
+name: Security audit
+
+on:
+  schedule:
+    - cron: '0 21 * * 0' # 月曜 06:00 JST（UTC 日曜 21:00）
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-audit
+  cancel-in-progress: false
+
+jobs:
+  audit:
+    name: dependency audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 12.18.0
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies（lockfile を変更しない）
+        run: pnpm install --frozen-lockfile
+
+      - name: Dependency audit（本番依存・high 以上で失敗）
+        run: pnpm audit --prod --audit-level=high
+
+      - name: Secret scan（ci.yml と同じ入口）
+        run: node scripts/secret-scan.mjs
