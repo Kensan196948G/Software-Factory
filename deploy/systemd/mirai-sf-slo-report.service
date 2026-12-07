@@ -1,0 +1,23 @@
+# 可用性（SLO）の日次レポート（B2-5）。`scripts/ops/slo-report.sh` を 1 日 1 回実行し、
+# `health-snapshot.mjs --report --days 30 --json` の集計を
+# ~/.local/state/mirai-sf/slo/availability-YYYY-MM-DD.json（0600・ディレクトリ 0700）へ原子的に保存する。
+# 合否は判定しない（月間可用性の目標 99.5% との比較は表示のみ。docs/production/07-slo-and-measurement.md §4）。
+# 終了コード 1 は「保存できなかった／集計が不完全（サンプル不足・読めない行がある）」。
+# その場合も JSON は残す（証跡を捨てない）。失敗は mirai-sf-onfailure@.service でローカル記録する。
+# 実行元は current ではなく常設のチェックアウト（リリースのデプロイに依存せず集計を続ける）。
+# 有効化は Lead が行う（実機 unit の配備は repo 側の変更と分離する）。
+[Unit]
+Description=Mirai SF daily availability (SLO) report (health-snapshot --report --days 30)
+After=network.target
+# 失敗したら mirai-sf-onfailure@.service でローカル記録（alerts.jsonl＋journal err）。runbook §10
+OnFailure=mirai-sf-onfailure@%n.service
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/.nvm/versions/node/v22.22.3/bin:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+WorkingDirectory=%h/Projects/Software-Factory-Project
+ExecStart=/usr/bin/env bash scripts/ops/slo-report.sh
+TimeoutStartSec=120
+SyslogIdentifier=mirai-sf-slo-report
+StandardOutput=journal
+StandardError=journal
