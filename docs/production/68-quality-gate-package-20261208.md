@@ -124,11 +124,11 @@
 | P2-4 | `mirai-sf-reminders.timer` が repo に無い           | **解消**   | S4 で Staging 用と本番用の timer を追加（`63` §2）                                                                                 |
 | P2-5 | `OnFailure` が無い unit がある                      | **解消**   | onfailure 自身と `mirai-sf-alerts-digest`（自己ループ回避のため意図的に無し。unit のコメント）を除く全 service に追加（`63` §4-2） |
 | P2-6 | `StartLimitIntervalSec` の誤配置                    | **解消**   | `[Unit]` へ移動（`63` §4-1）。`mirai-sf-prod-api.service` を確認                                                                   |
-| P2-7 | CI の e2e ステップ名が実態と不一致                  | **一部**   | S9 で実測値（79 シナリオ + 認証セットアップ）に修正（`64` §0 S9）。ただし本バッチの追加で再び不一致になる（下の注記）              |
+| P2-7 | CI の e2e ステップ名が実態と不一致                  | **一部**   | S9 で実測値に修正し、本バッチの統合 PR #237 で **82 tests in 12 files（81 シナリオ + 認証セットアップ）** に更新済み（下の注記）   |
 | P2-8 | healthcheck の実行元が symlink 前提                 | **未解消** | `WorkingDirectory=%h/Projects/Software-Factory-Project` のまま（`deploy/systemd/mirai-sf-prod-healthcheck.service`）               |
 | P2-9 | `pnpm test` / `test:e2e` をローカルで実行していない | **解消**   | `pnpm test` を実行し exit 0（`62` §7、1830 tests）                                                                                 |
 
-- **P2-7 の注記**: S9 で件数は実測に合わせられたが、本バッチで本番受入 spec 2 件を追加したため、`pnpm exec playwright test --list` は **82 tests in 12 files**（81 シナリオ + 認証セットアップ。うち本番受入 2 は常時 skip）になる。`.github/workflows/ci.yml` のステップ名と件数コメントは本バッチでは変更していない（実態は 79 シナリオ表記のまま）。
+- **P2-7 の注記**: S9 で件数は実測に合わせられたが、本バッチで本番受入 spec 2 件を追加したため、`pnpm exec playwright test --list` は **82 tests in 12 files**（81 シナリオ + 認証セットアップ。うち本番受入 2 は常時 skip）になる。`.github/workflows/ci.yml` のステップ名と件数コメントは本バッチの統合 PR #237 で 82 tests / 81 シナリオに更新した。
 - **P1-1 の注記**: `approver` 4 名はロール付与の件数であり、実際の承認運用（誰が承認するか）は未確認である。また、承認者が起票した依頼は自己承認できないため、依頼は利用者アカウントで作る運用が必要（`43` §5-3）。
 
 ## 8. 未実施とリスク（release 判断に残るもの）
@@ -144,7 +144,7 @@
 | 7   | 外部通知（メール・Slack 等）             | 日次ダイジェストはローカルのみ。障害の初報は人に依存                                                                |
 | 8   | 本番受入 spec の実行                     | 本番を叩くため未実行。仕様変更・Access 期限切れで壊れ得る                                                           |
 | 9   | 注文書のダウンロード・監査ログ（B-4）    | `61` の合格判定には手動確認が必要（`67` §7）                                                                        |
-| 10  | CI の e2e 件数表記                       | 本バッチで 82 tests になるが、`ci.yml` の表記は 79 シナリオのまま（P2-7 の注記）                                    |
+| 10  | CI の e2e 件数表記                       | 統合 PR #237 で 82 tests / 81 シナリオに更新済み（P2-7 の注記）                                                     |
 
 ## 9. 所有者の判断に使う事実（この資料は判断を代行しない）
 

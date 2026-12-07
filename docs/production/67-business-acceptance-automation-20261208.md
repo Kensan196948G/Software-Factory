@@ -31,7 +31,7 @@
 | `MIRAI_SF_ACCEPT_ALLOW_ANY_BASE` | 任意 | `1` のときだけ本番ホスト以外を許可する（演習用。通常は使わない）。                             |
 
 - 2 つの必須変数がどちらか欠けると、`test.skip` により **2 テストとも skip** する。通常の CI（`pnpm exec playwright test`）はこの状態なので、本番を叩かない。
-- 通常の CI でも `--list` には 2 テストが載り、実行時は skip として数えられる（`82 tests in 12 files` のうち 2 件）。CI の e2e ステップ名・件数コメントは本バッチでは更新していない（残課題）。
+- 通常の CI でも `--list` には 2 テストが載り、実行時は skip として数えられる（`82 tests in 12 files` のうち 2 件）。CI の e2e ステップ名・件数コメントは統合 PR #237 で 82 tests / 81 シナリオに更新済み。
 - 必須変数が揃っていても、URL が本番ホストでなければ **テストを 1 件も作らずにエラー終了** する（誤爆防止）。
 - spec は依頼を作る前に `/api/meta` で `environment=production`・`authMode=access`・`allowSelfApproval=false` を確認する。どれかが違えば依頼を作らずに失敗する（設定差異を成功扱いにしない）。
 - 依頼者と承認者の利用者 ID が同じなら失敗する（別人 2 アカウントが前提。`61` §1）。
