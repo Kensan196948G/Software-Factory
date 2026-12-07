@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # 本番（Production）のロールバック。DB は戻さない（docs/production/02-runbook.md）。
 #
-#   scripts/ops/prod-rollback.sh [--dry-run] <commit-sha>
+#   scripts/ops/prod-rollback.sh [--dry-run | --check-only] <commit-sha>
+#
+# --check-only は本番ホーム（既定 ~/.local/share/mirai-sf-prod）の切戻し先リリースを
+# 変更せずに検査する（rollback.sh の実装をそのまま使う）。
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 

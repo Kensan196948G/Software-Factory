@@ -2,6 +2,8 @@
 Description=Cloudflare Tunnel for sf-prod.mirai-dx-platform.com
 After=network.target mirai-sf-prod-api.service
 Wants=mirai-sf-prod-api.service
+# 失敗したら mirai-sf-onfailure@.service でローカル記録（alerts.jsonl＋journal err）。runbook §10
+OnFailure=mirai-sf-onfailure@%n.service
 
 [Service]
 Type=simple

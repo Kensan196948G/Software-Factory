@@ -1,0 +1,13 @@
+# 本番の日次保守（滞留通知＋下書きTTL）を毎日 08:35 JST に起動する。
+# Persistent=true で停止・サスペンド中の回を再開後に1回だけ補う。
+# 有効化は Lead が行う（実機 unit の配備は repo 側の変更と分離する）。
+[Unit]
+Description=Daily maintenance for Mirai SF production (stalled reminders + draft TTL, 08:35 JST)
+
+[Timer]
+OnCalendar=*-*-* 08:35:00 Asia/Tokyo
+Persistent=true
+Unit=mirai-sf-prod-reminders.service
+
+[Install]
+WantedBy=timers.target

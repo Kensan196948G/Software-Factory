@@ -1,0 +1,22 @@
+# 本番（Production）の日次保守。staging 用 mirai-sf-reminders.service の本番版で、
+# 別ホーム（mirai-sf-prod）・別設定（prod.conf）・別 unit 名で動かす。
+# MAIL_MODE はここでは決めない。prod.conf の値に従い、未設定なら本番既定の off。
+# off でも下書きTTLは動く（滞留通知・再送は MAIL_MODE を設定したときに動く）。
+# 起動は mirai-sf-prod-reminders.timer（毎日 08:35 JST）。手順は docs/production/02-runbook.md。
+[Unit]
+Description=Mirai SF production daily maintenance (stalled reminders + draft TTL)
+After=network.target
+# 失敗したら mirai-sf-onfailure@.service でローカル記録（alerts.jsonl＋journal err）。runbook §10
+OnFailure=mirai-sf-onfailure@%n.service
+
+[Service]
+Type=oneshot
+# gh などユーザー領域のコマンドも引けるようにする（%h/.local/bin）
+Environment=PATH=%h/.nvm/versions/node/v22.22.3/bin:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=REMINDER_DAYS=3
+Environment=MIRAI_SF_HOME=%h/.local/share/mirai-sf-prod
+Environment=MIRAI_SF_ENV_FILE=%h/.config/mirai-sf/prod.conf
+Environment=MAIL_OUTBOX_DIR=%h/.local/state/mirai-sf-prod/mail-outbox
+# 稼働中のリリースと同じコード（tsx・scripts/reminders.ts・src/api）で保守する
+WorkingDirectory=%h/.local/share/mirai-sf-prod/current
+ExecStart=/usr/bin/env node scripts/ops/with-env.mjs tsx scripts/reminders.ts
