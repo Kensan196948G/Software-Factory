@@ -16,6 +16,9 @@ OnFailure=mirai-sf-onfailure@%n.service
 Type=oneshot
 Environment=PATH=%h/.nvm/versions/node/v22.22.3/bin:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 WorkingDirectory=%h/Projects/Software-Factory-Project
+# 9. 再起動の監視（B2-1）: 同一 commit で NRestarts が増えた／ExecMainStartTimestamp が変わったら失敗にする。
+# 5 分間隔では見えないサブ 5 分のクラッシュを記録に残す（状態は ~/.local/state/mirai-sf/healthcheck.json の restart）
+Environment=MIRAI_SF_HEALTH_SERVICE_UNIT=mirai-sf-api.service
 ExecStart=/usr/bin/env node scripts/ops/healthcheck.mjs
 TimeoutStartSec=60
 SyslogIdentifier=mirai-sf-healthcheck
