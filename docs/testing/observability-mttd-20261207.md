@@ -55,7 +55,7 @@ journalctl --user -u <unit> --since "<日時>" --until "<日時>" --no-pager -o 
 - 根拠: 2026-12-02 06:45:13 の本番 journal には、同じ時刻帯（unattended-upgrade）の同一経路のスタックが残っている
   （`throw er; // Unhandled 'error' event`、`error: terminating connection due to administrator command`、
   `Emitted 'error' event on BoundPool instance at: Client.idleListener`）。
-  **2026-12-05 の journal にはアプリ自身のスタック行が無い**（systemd の行だけ）。同一経路と判断する根拠は 12/02 の記録で、
+  **2026-12-05 の本番 journal にはアプリ自身のスタック行が無い**（systemd の行だけ。Staging の 12/05 journal には同一スタックがある）。同一経路と判断する根拠は 12/02 の記録で、
   12/05 にアプリ側の行が残らなかった理由は特定できていない（この差も記録として残す）。
 - 06:45:06 に `Scheduled restart job, restart counter is at 2` → `Started`。unit は `Restart=always`・`RestartSec=3` のため、
   ダウンタイムは約 3 秒で自動復旧した。
@@ -74,7 +74,7 @@ journalctl --user -u <unit> --since "<日時>" --until "<日時>" --no-pager -o 
 
 - `src/api/db.ts`: `new Pool(...)` に `pool.on('error', handlePoolError)` を追加した。接続断は
   `{level:'error', msg:'pool error', errName, errMessage}` の JSON 1 行で記録し、**プロセスは落とさない**。
-  pg の Pool は次のクエリで新しい接続を作るため、DB 再起動に耐えるのが目的。接続文字列・ホスト名は出さない。
+  pg の Pool は次のクエリで新しい接続を作るため、DB 再起動に耐えるのが目的。**認証情報（接続文字列）は出さない**。ただし pg のエラー本文にはホスト:ポートが含まれ得る（実測例: `connect ECONNREFUSED 127.0.0.1:1`）ため、ホスト名まで秘匿する主張はしない。
 - `src/api/crash.ts`・`src/api/server.ts`: それでも漏れた例外・未処理の Promise 拒否は、`errName` / `errMessage` / `stack` を
   JSON 1 行で残してから `exit(1)` する（最後の砦。fail-fast は維持。二重実行と SIGTERM の graceful close との競合を避ける）。
 - `tests/unit/db-pool-error.test.ts`: Pool の `'error'` emit で落ちず、記録だけすることを回帰テストにした
