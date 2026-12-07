@@ -1,0 +1,18 @@
+# 失敗監視の日次ダイジェスト（読取り専用の集計を 1 日 1 回ファイルに残す）。
+# 通知は未実装（docs/production/07-slo-and-measurement.md §5）。まずは「認知」の材料を残す。
+# 終了コード 1 は「アラートあり／検証不能」で、レポート自体は書けている。
+# これをユニットの失敗にすると OnFailure が alerts.jsonl に追記し、翌日のダイジェストが
+# 恒常的に NG になる（自己ループ）。そのため SuccessExitStatus=1 とし、OnFailure は付けない。
+# 有効化は Lead が行う（実機 unit の配備は repo 側の変更と分離する）。
+[Unit]
+Description=Mirai SF daily alerts digest (write report, no external notification)
+After=network.target
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/.nvm/versions/node/v22.22.3/bin:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+WorkingDirectory=%h/Projects/Software-Factory-Project
+ExecStart=/usr/bin/env node scripts/ops/alerts-report.mjs --days 7 --write
+# 1 = アラートあり（レポートに記録済み）。ここでは失敗にしない
+SuccessExitStatus=1
+SyslogIdentifier=mirai-sf-alerts-digest

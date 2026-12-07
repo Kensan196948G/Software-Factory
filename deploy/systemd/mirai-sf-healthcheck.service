@@ -14,7 +14,7 @@ OnFailure=mirai-sf-onfailure@%n.service
 
 [Service]
 Type=oneshot
-Environment=PATH=%h/.nvm/versions/node/v22.22.3/bin:/usr/local/bin:/usr/bin:/bin
+Environment=PATH=%h/.nvm/versions/node/v22.22.3/bin:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 WorkingDirectory=%h/Projects/Software-Factory-Project
 ExecStart=/usr/bin/env node scripts/ops/healthcheck.mjs
 TimeoutStartSec=60

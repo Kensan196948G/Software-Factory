@@ -17,7 +17,8 @@ OnFailure=mirai-sf-onfailure@%n.service
 
 [Service]
 Type=oneshot
-Environment=PATH=%h/.nvm/versions/node/v22.22.3/bin:/usr/local/bin:/usr/bin:/bin
+# gh は %h/.local/bin にある。PATH に無いと CI 照会が ENOENT で失敗する（2026-12-07 実測）
+Environment=PATH=%h/.nvm/versions/node/v22.22.3/bin:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 WorkingDirectory=%h/Projects/Software-Factory-Project
 ExecStart=/usr/bin/env bash scripts/ops/staging-autofollow.sh
 # systemd --user の環境に残った資格情報（失効した PAT 等）が gh の hosts.yml より
