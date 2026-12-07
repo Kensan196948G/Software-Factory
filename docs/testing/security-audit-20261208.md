@@ -7,7 +7,7 @@
 - **重要（未完了の 1 点）**: このセッションの harness は `write` ツールで `.github/workflows/**` を
   DEPLOY（critical = 常時 deny）に分類して拒否するため、**`.github/workflows/security-audit.yml` は未作成**である。
   workflow の全文は §2 に置く。**配置は Lead（または所有者）が行う**（§7）。迂回はしていない（§5-3）。
-- 初回実行は**未実施**。schedule は既定ブランチ（main）にファイルが入った後でないと動かない（§6）。
+- 2026-12-08 07:47 JST に `workflow_dispatch` で 1 回実行し **success**（run `47937023945`、job `dependency audit`）。schedule の初回は次の月曜 06:00 JST（既定ブランチにファイルが入った後でないと動かない。§6）。
 
 ## 1. 結論サマリ
 
@@ -30,7 +30,7 @@ name: Security audit
 #
 # 注意:
 #   - schedule が有効になるのは、このファイルが main（既定ブランチ）に入った後。
-#     それまでは workflow_dispatch も一覧に出ない。初回実行は未実施（docs/testing/security-audit-20261208.md）。
+#     それまでは workflow_dispatch も一覧に出ない。実行記録は §8（2026-12-08 に workflow_dispatch で success）。
 #   - schedule の時刻は UTC 固定。`0 21 * * 0` は月曜 06:00 JST（日曜 21:00 UTC）。
 #   - 失敗は job の failed として残す（continue-on-error は使わない）。
 on:
@@ -233,3 +233,12 @@ HTTP 404: workflow security-audit.yml not found on the default branch
 - `package.json` の `audit` script（`pnpm audit --prod --audit-level=high` と同じ）
 - `64-production-hardening-result-20261207.md` §5-6（依存監査を systemd から実行できない件。正規ゲートは CI）
 - `docs/production/66-notification-20261208.md`（失敗通知の外部送信。本 workflow とは未接続）
+
+## 8. 実行記録
+
+| 日時（JST）      | 契機                                                                   | run           | 結果                                                                                                                                              |
+| ---------------- | ---------------------------------------------------------------------- | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 2026-12-08 07:47 | `workflow_dispatch`（`gh workflow run security-audit.yml --ref main`） | `47937023945` | **success**（job `dependency audit`。`pnpm install --frozen-lockfile` → `pnpm audit --prod --audit-level=high` → `node scripts/secret-scan.mjs`） |
+
+- これにより、workflow が main 上で有効化され、実際に走ることが確認できた。
+- schedule（月曜 06:00 JST）の初回発火は未確認（次回 2026-12-14 06:00 JST の予定）。
