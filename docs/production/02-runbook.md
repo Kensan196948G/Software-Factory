@@ -198,6 +198,14 @@ pnpm ops:prod:rollback <戻し先SHA>
   dump の経過が猶予（`MIRAI_SF_HEALTH_OFFSITE_GENERATION_GRACE_MIN`、既定 10 分）を超えると healthcheck が失敗する。
   dump 直後（送信完了前）は猶予内なので誤検知しない。判定できない状態は fail-closed で NG。
   記録の中身（バケット・キー・ハッシュ）と保存先のフルパスは出力しない。
+- **再起動（サブ 5 分のクラッシュ）も監視する**（2026-12-08 追加。B2-1）: healthcheck は対象 unit
+  （Staging `mirai-sf-api.service` / 本番 `mirai-sf-prod-api.service`。`MIRAI_SF_HEALTH_SERVICE_UNIT`）の
+  `NRestarts`・`ExecMainStartTimestamp`・`MainPID` を `systemctl --user show` から読み、状態ファイルの
+  `restart` に記録する。**前回の記録と同じ commit なのに** `NRestarts` が増えた、または
+  `ExecMainStartTimestamp` が変わった場合に「再起動を検知」として失敗（exit 1）にする。5 分間隔では
+  観測できない `Restart=always` による復帰を記録に残すのが目的。commit が変わった回（配備）は
+  ベースラインの更新だけで失敗にしない。`/healthz` が取れない回・unit の情報が取れない回は判定しない
+  （警告のみ。監視の欠測で緑を赤にしない）。NG 時の見方と意図的な再起動の扱いは §12-2。
 - 設定ファイル `prod.conf` は読まない（release.env の COMMIT_SHA だけを照合）。秘密は出力しない。
 - 失敗は `systemctl --user --failed` と `journalctl --user -u mirai-sf-prod-healthcheck` で見る。
   失敗はローカル記録（`alerts.jsonl`＋journal err）へ残る（§10）。外部通知（Slack 等）は未設定（通知先・送信方式の承認待ち。§10 の `MIRAI_SF_NOTIFY_CMD` で後から有効化できる）。通知送信自体に Access サービストークンは不要。Access 認証付きの公開経路監視は別課題であり、最小権限の機械認証を設計してから追加する。現行のサービストークン認証は ACCESS_ALLOWED_EMAILS の先頭（なければ seed 管理者メール）の利用者へマッピングし、その権限を引き継ぐため、本番監視用として安易に有効化しない。
@@ -390,7 +398,7 @@ NODE_PATH=<repo>/node_modules node ~/.local/share/mirai-sf/ops/provision-roles.c
 NODE_PATH=<repo>/node_modules node ~/.local/share/mirai-sf/ops/provision-roles.cjs --env prod --apply
 ```
 
-### 11-4. タイマー（2026-11-29 に有効化）
+### 11-4. タイマー（2026-11-29 に有効化、2026-12-08 に追記）
 
 | タイマー                                                         | 周期            | 内容                                      |
 | ---------------------------------------------------------------- | --------------- | ----------------------------------------- |
@@ -399,5 +407,138 @@ NODE_PATH=<repo>/node_modules node ~/.local/share/mirai-sf/ops/provision-roles.c
 | `mirai-sf-backup.timer`                                          | 毎日 02:30      | Staging バックアップ                      |
 | `mirai-sf-restore-drill.timer`                                   | 毎週 日曜 03:30 | Staging 復元訓練                          |
 | `mirai-sf-prod-restore-drill.timer`                              | 毎週 日曜 04:30 | 本番復元訓練                              |
+| `mirai-sf-health-snapshot.timer`                                 | 5 分            | 可用性の記録（`/healthz` ×2 を 1 行追記） |
+| `mirai-sf-alerts-digest.timer`                                   | 毎日 07:00      | 失敗監視の日次ダイジェスト                |
+| `mirai-sf-slo-report.timer`                                      | 毎日 07:30      | 可用性（SLO）の日次レポート               |
+| `mirai-sf-prod-reminders.timer`                                  | 毎日 08:35      | 本番の日次保守（滞留通知・下書き TTL）    |
+| `mirai-sf-autofollow.timer`                                      | 10 分           | Staging の origin/main 追従（ゲート後）   |
 
+- 下 5 行は 2026-12-08 にこの表へ追記した（`mirai-sf-autofollow.timer` は既存の運用、`mirai-sf-slo-report.timer` は同日追加）。時刻と記録の詳細は §12-1、可用性レポートは §12-3。
 - いずれも `Persistent=true` のため、**長期間止めた後に有効化すると即時実行される**。有効化前に負荷と時間帯を確認する。
+- 有効・次回時刻は `systemctl --user list-timers --all` で見る（unit の配備・有効化は Lead が行う）。
+
+## 12. 2026-12-08 時点の運用（バッチ2）
+
+外形監視の再起動検知・可用性レポート・通知先の決定・切戻しの順序を追記する。§7（監視）と §10（失敗通知）を
+置き換えるものではなく、追記である。
+
+### 12-1. 定期ジョブの一覧（2026-12-08 時点）
+
+| ジョブ                     | unit / timer                                             | 時刻・周期 | 記録・出力                                                                  |
+| -------------------------- | -------------------------------------------------------- | ---------- | --------------------------------------------------------------------------- |
+| 外形監視（Staging / 本番） | `mirai-sf-healthcheck` / `mirai-sf-prod-healthcheck`     | 5 分       | `~/.local/state/mirai-sf{,-prod}/healthcheck.json`（失敗は `alerts.jsonl`） |
+| 可用性の記録               | `mirai-sf-health-snapshot`                               | 5 分       | `~/.local/state/mirai-sf{,-prod}/availability/YYYY-MM.jsonl`（1 行/回）     |
+| 失敗監視のダイジェスト     | `mirai-sf-alerts-digest`                                 | 毎日 07:00 | `~/.local/state/mirai-sf/alerts-report.json`（exit 1 も成功扱い）           |
+| 可用性（SLO）レポート      | `mirai-sf-slo-report`                                    | 毎日 07:30 | `~/.local/state/mirai-sf/slo/availability-YYYY-MM-DD.json`（0600）          |
+| 本番の日次保守             | `mirai-sf-prod-reminders`                                | 毎日 08:35 | journal（滞留通知・下書き TTL。`MAIL_MODE=off` でも TTL は動く）            |
+| Staging 追従               | `mirai-sf-autofollow`                                    | 10 分      | journal（75=一時 skip は成功扱い）                                          |
+| 本番バックアップ           | `mirai-sf-prod-backup`                                   | 毎時       | `~/.local/state/mirai-sf-prod/backups/`（R2 送信記録付き）                  |
+| 復元訓練                   | `mirai-sf-restore-drill` / `mirai-sf-prod-restore-drill` | 毎週 日曜  | journal                                                                     |
+
+```bash
+systemctl --user list-timers --all                 # 有効・次回時刻
+systemctl --user --failed                          # 失敗した unit（OnFailure の記録は §10）
+```
+
+### 12-2. 再起動の検知（NRestarts / uptime）の意味と NG 時の見方
+
+- **何を検知するか**: `Restart=always` はプロセスが落ちても自動で戻すため、`/healthz` が 5 分ごとの観測で
+  正常に見えることがある。healthcheck は対象 unit の `NRestarts`（systemd が数える自動再起動の回数）と
+  `ExecMainStartTimestamp`（今のプロセスの開始時刻）を前回の記録と比べ、**同じ commit のまま**プロセスが
+  入れ替わっていれば「再起動を検知」として失敗にする。
+- **判定**: 同じ commit で (a) `NRestarts` が増えた、または (b) `ExecMainStartTimestamp`（比較は
+  `ExecMainStartTimestampMonotonic`。ロケール非依存）が変わった → **NG（exit 1）**。
+  (b) を併せて見るのは、`systemctl --user restart` による手動再起動が `NRestarts` を増やさないため。
+- **NG にしない回**: commit が変わった回（配備）はベースラインの更新のみ。`/healthz` が取れない回・
+  unit の情報が取れない回は判定しない（警告を状態ファイルへ残す）。`NRestarts` が減った回
+  （カウンタ初期化・ホスト再起動）もベースラインの更新のみ。
+- **1 回の再起動で永久 NG にしない**: 検知した回にベースラインを更新する。証跡は `healthcheck.json` の
+  `restart.lastDetection` と `restart.events`（直近 5 件）、`restart.detections`（累計）に残る。
+- **NG 時の見方**:
+
+```bash
+# 何が変わったか（restart.lastDetection / events / 累計）
+node -e 'const s=require(process.env.HOME+"/.local/state/mirai-sf/healthcheck.json"); console.log(JSON.stringify(s.restart,null,2))'
+# 本番は ~/.local/state/mirai-sf-prod/healthcheck.json
+systemctl --user show -p NRestarts -p ExecMainStartTimestamp -p ActiveEnterTimestamp -p MainPID mirai-sf-api.service
+journalctl --user -u mirai-sf-api --since '-30min'      # 落ちた理由（OOM・例外・終了コード）
+journalctl --user -u mirai-sf-healthcheck -n 40 --no-pager
+```
+
+- **意図した再起動のあと**: 手動 `restart` やホスト再起動の後に同じ commit で動かすと、次の healthcheck が
+  1 回だけ NG になる。意図したものだと分かっているときは、次回の確認の前にベースラインを取り直す:
+
+```bash
+cd /mnt/storage/Software-Factory/Software-Factory
+node scripts/ops/healthcheck.mjs --reset-restart-baseline     # 本番は MIRAI_SF_HEALTH_ENV=production など unit と同じ環境変数で
+```
+
+- **限界**: 検知できるのは「プロセスが入れ替わった」ことだけ。プロセスが生きたままの一時的な DB 断や
+  5 分未満で復旧しない障害は、`/healthz` の確認（5 分間隔）と可用性の記録（`--report` の連続失敗の最大）で見る。
+
+### 12-3. 可用性（SLO）の日次レポート
+
+- `scripts/ops/slo-report.sh`（`mirai-sf-slo-report.timer` が毎日 07:30 JST に実行）が
+  `node scripts/ops/health-snapshot.mjs --report --days 30 --json` の出力を
+  `~/.local/state/mirai-sf/slo/availability-YYYY-MM-DD.json` へ保存する（ディレクトリ 0700・ファイル 0600、
+  一時ファイル → `mv` で原子的に置き換え）。`--days N`（既定 30）で期間を変えられる。
+- 中身は `health-snapshot --report` の JSON そのまま: 環境別の `samples`・`successes`・`successRatePercent`・
+  `maxConsecutiveFailures`・`lastSuccessAt`・`distinctCommits`、全体の `dataStatus`（`ok` / `incomplete`）と
+  `reasons`。**目標 99.5% との比較は表示のみで、合否は判定しない**（`judgement: "not-made"`）。
+- 成功の定義は「HTTP 200 かつ appStatus=ok かつ db.ok≠false」。記録は healthcheck とは別の 5 分間隔の
+  スナップショットで、**監視間隔の穴（実行されなかった時間）は反映されない**（レポートの `note` に明記）。
+- 終了コード: 0=保存できた / 1=保存できなかった、または集計が不完全（サンプル 0・読めない行がある）。
+  不完全な場合も**ファイルは残す**（証跡を捨てない）。失敗は `OnFailure` で `alerts.jsonl` に残る（§10）。
+- 手動で見る:
+
+```bash
+bash scripts/ops/slo-report.sh                 # 直近 30 日（保存して要約を出す）
+node -e 'const r=require(process.env.HOME+"/.local/state/mirai-sf/slo/availability-"+require("node:child_process").execSync("TZ=Asia/Tokyo date +%F").toString().trim()+".json"); console.log(r.dataStatus, r.environments)'
+```
+
+### 12-4. 通知（notify.env）の宛先は所有者が決める
+
+- 既定は**ローカル記録だけ**（`~/.local/state/mirai-sf/alerts.jsonl` と journal err）。外部へは送らない（§10）。
+- 外部通知は `~/.config/mirai-sf/notify.env` の `MIRAI_SF_NOTIFY_CMD`（絶対パス）を設定したときだけ動く。
+  **宛先（Slack・メール・チャット等）と手段は所有者が決める**。AI・自動処理が勝手に決めない／有効化しない。
+- `notify.env` は通常ファイル・本人所有・group/other の権限なし（`chmod 600`）でないと送信しない（exit 4）。
+  設定を変えたら `systemctl --user start mirai-sf-onfailure@test.service` で疎通を確認する（§10）。
+
+### 12-5. 切戻しの順序（`--check-only` → `--dry-run` → 実施）
+
+何も変えない確認を先に通す。実体（リリースディレクトリ・`node_modules`）の不足は `--check-only` で分かり、
+`--dry-run` は「どこからどこへ戻すか」を表示するだけ（`current`・サービス・DB を変えない）。
+
+```bash
+cd /mnt/storage/Software-Factory/Software-Factory
+pnpm ops:prod:rollback --check-only <戻し先SHA>   # 切戻し先の実体と依存を確認（変更しない）
+pnpm ops:prod:rollback --dry-run <戻し先SHA>     # 何を戻すかを表示（変更しない）
+pnpm ops:prod:rollback <戻し先SHA>               # 実施（healthz が通らなければ元へ戻す）
+```
+
+- Staging も同じ順で `pnpm ops:rollback --check-only / --dry-run / 実施`。演習は Staging を先に行う（§6）。
+- `--check-only` と `--dry-run` は同時に指定できない。`previous` ポインタに頼らず **SHA を明示**する（§6）。
+
+### 12-6. 切戻し先の dev 依存（`18d6dd99` は再導入済み）
+
+- 2026-12-08 時点で、切戻し先の `18d6dd99` には **dev 依存（`node_modules/.bin/tsx`）を再導入済み**で、
+  本番の日次保守（`mirai-sf-prod-reminders`。`with-env.mjs tsx scripts/reminders.ts` を実行）が動く状態にある。
+- §6 の復旧手順 `pnpm install --frozen-lockfile --prod` は **API の起動には足りるが、`tsx` は dev 依存なので
+  入らない**。日次保守も動かす切戻し先では dev 依存まで入れる:
+
+```bash
+cd <release>
+pnpm install --frozen-lockfile            # dev 依存も含める（--prod を付けない）
+pnpm exec tsx --version                   # tsx が入ったことの確認
+```
+
+- 他の SHA へ戻す場合も同じ。`--check-only` が見るのは `node_modules` の**有無**までで、`tsx` の有無は見ない。
+  日次保守まで動かす切戻し先では、次のように `tsx` の実体を直接確かめる:
+
+```bash
+ls -l <release>/node_modules/.bin/tsx     # 無ければ pnpm install --frozen-lockfile（--prod を付けない）
+```
+
+- 実測（2026-12-08、読み取りのみ）: `releases/18d6dd999cf756a7d7711d2751a69a2422dc8c44/node_modules/.bin/tsx`
+  と `current`（`a65b1d65…`）の同ファイルの存在を確認した。§6 の 2026-11-29 の演習は、依存ディレクトリが
+  失われたリリースで起動できなかった例（`Cannot find package 'fastify'`）である。
