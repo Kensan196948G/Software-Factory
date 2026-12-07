@@ -164,10 +164,11 @@ jobs:
       - name: Playwright ブラウザの導入
         run: pnpm exec playwright install --with-deps chromium
 
-      # 件数は `pnpm exec playwright test --list` の実測（2026-12-07 時点: 80 tests in 11 files
-      # = 79 シナリオ + 認証セットアップ 1）。ログには "Running N tests" と最終サマリが出る（--reporter=line）。
+      # 件数は `pnpm exec playwright test --list` の実測（2026-12-08 時点: 82 tests in 12 files
+      # = 81 シナリオ + 認証セットアップ 1。本番受入の半自動 spec 2 件は環境変数が無ければ skip）。
+      # ログには "Running N tests" と最終サマリが出る（--reporter=line）。
       # シナリオを増減したら、このコメントとステップ名の件数を更新する（実態と名前をずらさない）。
-      - name: 'E2E（Playwright: 79 シナリオ + 認証セットアップ。件数はログの Running N tests／最終サマリに出る）'
+      - name: 'E2E（Playwright: 81 シナリオ + 認証セットアップ。件数はログの Running N tests／最終サマリに出る）'
         run: pnpm exec playwright test --reporter=line
 
       - name: Artifacts（常に保存）
