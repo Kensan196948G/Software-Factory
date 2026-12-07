@@ -1,0 +1,25 @@
+# Staging（sf.mirai-dx-platform.com）の Cloudflare Tunnel。
+# 出典: 実機 ~/.config/systemd/user/mirai-sf-tunnel.service から収載。2026-12-08。
+#       repo 未収載だったため、実機の内容をそのまま写した（値の変更・整形はしていない）。
+# 本番の対は deploy/systemd/mirai-sf-prod-tunnel.service。
+# ・本番の unit には OnFailure=mirai-sf-onfailure@%n.service があるが、この unit は実機の内容を
+#   そのまま収載したため付けていない（Restart=always のため失敗は主に journal と
+#   `systemctl --user --failed` で見る）。OnFailure を足すかは別途判断する。
+# ・ExecStart の --config は実機のパス（/home/kensan/...）。ホストのユーザー名が違う場合は
+#   drop-in（~/.config/systemd/user/mirai-sf-tunnel.service.d/）で差し替える。
+# ・有効化（enable --now）は Lead が行う。実機 unit の配備は repo 側の変更と分離する。
+[Unit]
+Description=Cloudflare Tunnel for sf.mirai-dx-platform.com
+After=network.target mirai-sf-api.service
+Wants=mirai-sf-api.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/cloudflared --no-autoupdate --config /home/kensan/.cloudflared/mirai-sf-config.yml tunnel run
+Restart=always
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target
