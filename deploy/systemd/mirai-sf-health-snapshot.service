@@ -1,0 +1,18 @@
+# 可用性スナップショット（/healthz ×2 を 5 分ごとに 1 行追記）。
+# 目的: 月間可用性（目標 99.5%。docs/production/07-slo-and-measurement.md §4）を、
+# user journal の保持（同 §3-3・§8）に依存せず 30 日分ためる。
+# 取得の成否は行に残す（失敗も記録する）。ユニットが失敗するのは「記録できない」ときだけ。
+# 有効化は Lead が行う（実機 unit の配備は repo 側の変更と分離する）。
+[Unit]
+Description=Mirai SF availability snapshot (/healthz x2 -> state JSONL, every 5 minutes)
+After=network.target
+# 記録に失敗したら mirai-sf-onfailure@.service でローカル記録（alerts.jsonl＋journal err）。runbook §10
+OnFailure=mirai-sf-onfailure@%n.service
+
+[Service]
+Type=oneshot
+# gh などユーザー領域のコマンドも引けるようにする（%h/.local/bin）
+Environment=PATH=%h/.nvm/versions/node/v22.22.3/bin:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+WorkingDirectory=%h/Projects/Software-Factory-Project
+ExecStart=/usr/bin/env node scripts/ops/health-snapshot.mjs --json
+SyslogIdentifier=mirai-sf-health-snapshot

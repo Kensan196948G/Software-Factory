@@ -1,0 +1,14 @@
+# 失敗監視のダイジェストを毎日 07:00 JST に作る。
+# Persistent=true で停止・サスペンド中の回を再開後に 1 回だけ補う。
+# 有効化は Lead が行う（実機 unit の配備は repo 側の変更と分離する）。
+[Unit]
+Description=Daily alerts digest for Mirai SF (07:00 JST)
+
+[Timer]
+OnCalendar=*-*-* 07:00:00 Asia/Tokyo
+RandomizedDelaySec=10min
+Persistent=true
+Unit=mirai-sf-alerts-digest.service
+
+[Install]
+WantedBy=timers.target
