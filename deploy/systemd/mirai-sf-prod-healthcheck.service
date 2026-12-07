@@ -12,7 +12,7 @@ OnFailure=mirai-sf-onfailure@%n.service
 
 [Service]
 Type=oneshot
-Environment=PATH=%h/.nvm/versions/node/v22.22.3/bin:/usr/local/bin:/usr/bin:/bin
+Environment=PATH=%h/.nvm/versions/node/v22.22.3/bin:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 Environment=MIRAI_SF_HEALTH_URL=http://127.0.0.1:8783/healthz
 Environment=MIRAI_SF_HEALTH_ENV=production
 Environment=MIRAI_SF_HOME=%h/.local/share/mirai-sf-prod
