@@ -13,6 +13,10 @@
  *   7. （任意）最新 dump の鮮度（MIRAI_SF_HEALTH_BACKUP_DIR 設定時）
  *   8. （任意）最新世代のオフサイト送信記録の存在・鮮度（MIRAI_SF_HEALTH_OFFSITE_MAX_AGE_MIN 設定時）。
  *      最新のローカル dump に対応する `<dump名>.r2.json` が無いまま猶予（既定 10 分）を超えていないかも見る。
+ *   9. 対象 unit の再起動の検知（B2-1）。`systemctl --user show` から NRestarts・ExecMainStartTimestamp・
+ *      MainPID を取得して状態ファイルへ記録し、**前回と同じ commit なのに**再起動している場合に失敗にする。
+ *      5 分間隔では観測できないサブ 5 分のクラッシュ（`Restart=always` で戻る）を記録に残すのが目的。
+ *      commit が変わった回（配備）はベースラインの更新だけで失敗にしない。
  *
  * 7・8 はどちらも「検知範囲の拡大」であって RPO の保証ではない（docs/production/07-slo-and-measurement.md）。
  *
@@ -25,6 +29,7 @@
  *   - auth は mode / 真偽値 / status / 有効な利用者の件数（usersActive）だけを出し、team domain・AUD・メールアドレスは出さない（/healthz も返さない）。
  *   - URL は scheme://host:port/path までに落として出し、資格情報・クエリは出さない。
  *   - with-env.mjs と同じく、設定値は表示せず、失敗理由も内部で組み立てた文言だけを出す。
+ *   - 9. で読むのは unit 名・再起動回数・開始時刻・PID・状態だけ（unit の環境変数・設定ファイルは読まない）。
  *
  * 環境変数:
  *   MIRAI_SF_HEALTH_URL          確認する URL（既定 http://127.0.0.1:8782/healthz）
@@ -41,8 +46,17 @@
  *   MIRAI_SF_HEALTH_OFFSITE_GENERATION_GRACE_MIN  （任意）最新 dump に送信記録がまだ無いときの猶予（分、既定 10）。
  *                                上記の MAX_AGE 設定時だけ使う。dump 作成直後は送信中のため、dump の経過が
  *                                猶予以内なら OK、超えていれば NG（送信失敗の検知遅れを縮める）。
+ *   MIRAI_SF_HEALTH_SERVICE_UNIT  9. で見る対象 unit（既定: environment が staging なら mirai-sf-api.service、
+ *                                production なら mirai-sf-prod-api.service）。`none` でこの確認を止める。
+ *                                unit 名として不正なら失敗（値はログへ出さない）。
  *
- * 終了コード: 0=正常（warning を含む）/ 1=異常
+ * 引数:
+ *   --reset-restart-baseline  9. のベースラインを今の値で取り直す（判定はしない）。意図した再起動の後、
+ *                             次回の確認で「再起動を検知」にしないために使う。
+ *   --help / -h               使い方を表示して exit 0。
+ *   引数なしが既定（systemd unit はこの形で実行する）。
+ *
+ * 終了コード: 0=正常（warning を含む）/ 1=異常 / 2=引数不正
  */
 import { execFileSync } from 'node:child_process';
 import {
@@ -59,6 +73,15 @@ import {
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  DEFAULT_RESTART_UNITS,
+  buildRestartRecord,
+  describeRestartRecord,
+  evaluateRestart,
+  isDisabledUnitValue,
+  isValidUnitName,
+  parseUnitShow,
+} from './lib/observe/restart-watch.mjs';
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_HEALTH_URL = 'http://127.0.0.1:8782/healthz';
@@ -96,6 +119,19 @@ const OFFSITE_RECORD_MAX_BYTES = 64 * 1024;
 /** 障害時の案内に出す unit 名（本番は mirai-sf-prod-healthcheck）。 */
 const unitName = process.env.MIRAI_SF_HEALTH_UNIT || 'mirai-sf-healthcheck';
 const repoHint = process.env.MIRAI_SF_REPO || '';
+/**
+ * 9. の対象 unit（再起動を監視するアプリの unit）。未設定なら environment から既定を選ぶ。
+ * `none` などの明示的な無効化は isDisabledUnitValue で扱う。形が不正なら失敗にする（値は出さない）。
+ */
+const serviceUnitRaw = (process.env.MIRAI_SF_HEALTH_SERVICE_UNIT ?? '').trim();
+const serviceUnitDefault = DEFAULT_RESTART_UNITS[EXPECTED_ENVIRONMENT] ?? '';
+const serviceUnit = serviceUnitRaw === '' ? serviceUnitDefault : serviceUnitRaw;
+/** 監視するか（未設定で既定が無い environment は監視しない。`none` は無効化）。 */
+const restartWatchEnabled = serviceUnit !== '' && !isDisabledUnitValue(serviceUnit);
+/** systemctl の実行が返らない場合の打ち切り（秒）と、`systemctl --user show` のタイムアウト（ms）。 */
+const SYSTEMCTL_TIMEOUT_MS = 3000;
+/** ホストの起動識別子（再起動を含む検知の説明に使う。読めなくても判定は続ける）。 */
+const bootIdFile = '/proc/sys/kernel/random/boot_id';
 
 const timestamp = () => new Date().toISOString();
 const log = (message) => console.log(`[${timestamp()}] ${message}`);
@@ -198,6 +234,83 @@ function readDeployedCommit() {
   const matched = /^COMMIT_SHA=([0-9a-f]{40})[ \t]*$/m.exec(text);
   if (!matched) return { ok: false, failure: 'release.env に 40 桁の COMMIT_SHA がありません' };
   return { ok: true, value: matched[1] };
+}
+
+/** /proc の boot_id（UUID）。読めない・形式が違うときは null。 */
+function readBootId() {
+  try {
+    const value = readFileSync(bootIdFile, 'utf8').trim();
+    return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value) ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 9. 対象 unit の再起動情報を `systemctl --user show` から読む（読み取りのみ）。
+ * 失敗しても例外にせず available=false を返す（監視の欠測で healthcheck 全体を落とさない）。
+ * 読むのは unit の状態だけ（unit の設定ファイル・環境変数・接続文字列は読まない）。
+ * unit 名は呼び出し側で検証済み。引数は execFile で渡すので shell を介さない。
+ */
+function readUnitRestart(unit, commit) {
+  const bootId = readBootId();
+  let stdout;
+  try {
+    stdout = execFileSync(
+      'systemctl',
+      [
+        '--user',
+        'show',
+        '-p',
+        'Id',
+        '-p',
+        'LoadState',
+        '-p',
+        'ActiveState',
+        '-p',
+        'NRestarts',
+        '-p',
+        'ExecMainStartTimestamp',
+        '-p',
+        'ExecMainStartTimestampMonotonic',
+        '-p',
+        'MainPID',
+        '--',
+        unit,
+      ],
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: SYSTEMCTL_TIMEOUT_MS },
+    );
+  } catch {
+    return { unit, available: false, commit, bootId };
+  }
+  const parsed = parseUnitShow(stdout);
+  if (!parsed.ok) return { unit, available: false, commit, bootId };
+  return { ...parsed.snapshot, commit, bootId };
+}
+
+const USAGE = `使い方:
+  node scripts/ops/healthcheck.mjs [--reset-restart-baseline] [--help]
+  --reset-restart-baseline  9.（NRestarts / ExecMainStartTimestamp）のベースラインを今の値で取り直す。
+                            判定はしない。意図した再起動・ホスト再起動の後、次回の確認を NG にしないため。
+  --help, -h                この使い方を表示して exit 0。
+引数なしが既定（systemd unit はこの形で実行する）。環境変数は先頭のコメントを参照。
+終了コード: 0=正常（warning を含む）/ 1=異常 / 2=引数不正`;
+
+/**
+ * 引数を解釈する。既存の呼び出し（unit からの引数なし）の挙動は変えない。
+ * 不明な引数は exit 2（監視の設定ミスを黙って無視しない）。値はログへ出さない。
+ */
+function parseArgs(argv) {
+  const options = { resetRestartBaseline: false, help: false, error: null };
+  for (const arg of argv) {
+    if (arg === '--reset-restart-baseline') options.resetRestartBaseline = true;
+    else if (arg === '--help' || arg === '-h') options.help = true;
+    else {
+      const shown = typeof arg === 'string' && /^[-A-Za-z0-9_.=:]{1,40}$/.test(arg) ? arg : '(表示できない値)';
+      return { ...options, error: `不明な引数です: ${shown}` };
+    }
+  }
+  return options;
 }
 
 async function fetchHealth() {
@@ -480,6 +593,17 @@ function checkOffsiteFreshness(dir, maxAgeMin, generationGraceMin) {
 }
 
 async function main() {
+  const args = parseArgs(process.argv.slice(2));
+  if (args.error) {
+    console.error(`[${timestamp()}] ${args.error}`);
+    console.error(USAGE);
+    return 2;
+  }
+  if (args.help) {
+    console.log(USAGE);
+    return 0;
+  }
+
   try {
     new URL(healthUrl);
   } catch {
@@ -613,6 +737,37 @@ async function main() {
     }
   }
 
+  // 9. 対象 unit の再起動の検知（B2-1）。同一 commit での NRestarts の増加／開始時刻の変化だけを NG にする
+  let restartRecord = null;
+  if (restartWatchEnabled) {
+    if (!isValidUnitName(serviceUnit)) {
+      failures.push('MIRAI_SF_HEALTH_SERVICE_UNIT が unit 名として不正です（値はログへ出しません）');
+    } else {
+      const commit = health && SHA_PATTERN.test(String(health.commit)) ? health.commit : null;
+      const current = readUnitRestart(serviceUnit, commit);
+      const evaluation = evaluateRestart(previous.restart ?? null, current, { reset: args.resetRestartBaseline });
+      failures.push(...evaluation.failures);
+      for (const message of evaluation.warnings) {
+        warnings.push(message);
+        warn(message);
+      }
+      for (const note of evaluation.notes) log(note);
+      restartRecord = buildRestartRecord({
+        previous: previous.restart ?? null,
+        current,
+        evaluation,
+        nowIso: checkedAt,
+      });
+      if (current.available === true) {
+        log(describeRestartRecord(restartRecord));
+      } else {
+        log('再起動監視: 対象 unit の状態を取得できないため、この回は判定しません（前回のベースラインを据え置き）');
+      }
+    }
+  } else {
+    log('再起動監視: 対象 unit が未設定のためスキップします（MIRAI_SF_HEALTH_SERVICE_UNIT=none でも止まります）');
+  }
+
   const baseState = {
     version: 1,
     checkedAt,
@@ -629,6 +784,8 @@ async function main() {
     lastIncidentFailures: previous.lastIncidentFailures ?? null,
     recoveredAt: previous.recoveredAt ?? null,
     warnings,
+    // 9. の記録（監視していないときはキーごと出さない。既存の読み手との互換のため）
+    ...(restartRecord ? { restart: restartRecord } : {}),
   };
 
   if (failures.length === 0) {
@@ -673,6 +830,11 @@ async function main() {
   for (const failure of failures) ng(failure);
   ng(`healthcheck NG（連続 ${consecutiveFailures} 回目）`);
   ng(`確認: journalctl --user -u ${unitName} / systemctl --user --failed`);
+  if (restartRecord && restartRecord.lastOutcome === 'restarted') {
+    ng(
+      '確認: 同一 commit でプロセスが入れ替わっています。意図した再起動なら `node scripts/ops/healthcheck.mjs --reset-restart-baseline` でベースラインを取り直してください（この回でベースラインは更新済み。証跡は healthcheck.json の restart に残る）',
+    );
+  }
   return 1;
 }
 
