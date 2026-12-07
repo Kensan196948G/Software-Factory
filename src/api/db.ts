@@ -1,5 +1,6 @@
 import pg from 'pg';
 import { config } from './config.js';
+import { describeError, writeJsonLine } from './error-log.js';
 
 const { Pool } = pg;
 
@@ -14,6 +15,21 @@ export const pool = new Pool({
   connectionTimeoutMillis: 5_000,
   application_name: 'mirai-sf-intake',
 });
+
+/**
+ * PostgreSQL の再起動・接続断で、待機中の接続が `error` イベントを出す。
+ * リスナーが無いと Node は未処理の 'error' イベントとしてプロセスを落とす
+ * （2026-12-02 06:45:13・2026-12-05 06:45:03 の本番 API 停止。pg-pool の Client.idleListener が起点）。
+ *
+ * pg の Pool は次のクエリで新しい接続を作るため、ここでは記録だけして処理を続ける（fail-open）。
+ * 出さないもの: 接続文字列・ホスト名・クエリ本文（秘密・構成の漏えいを避ける）。
+ */
+export function handlePoolError(error: unknown): void {
+  const { errName, errMessage } = describeError(error);
+  writeJsonLine({ level: 'error', msg: 'pool error', errName, errMessage });
+}
+
+pool.on('error', handlePoolError);
 
 export type Db = pg.Pool | pg.PoolClient;
 
