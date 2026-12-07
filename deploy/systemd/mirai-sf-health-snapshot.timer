@@ -1,0 +1,15 @@
+# 可用性スナップショットを 5 分ごとに起動する（既存 healthcheck と同じ間隔）。
+# Persistent=true で停止・サスペンド中の回を再開後に 1 回だけ補う。
+# 有効化は Lead が行う（実機 unit の配備は repo 側の変更と分離する）。
+[Unit]
+Description=Mirai SF availability snapshot timer (every 5 minutes)
+
+[Timer]
+OnCalendar=*:0/5
+AccuracySec=30s
+RandomizedDelaySec=15s
+Persistent=true
+Unit=mirai-sf-health-snapshot.service
+
+[Install]
+WantedBy=timers.target
