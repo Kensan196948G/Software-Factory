@@ -14,6 +14,9 @@
 | 送信スクリプト `notify-webhook.mjs`  | 追加                     | `tests/unit/notify-webhook.test.ts` の 12 tests が pass                                   |
 | `MIRAI_SF_NOTIFY_CMD` 用ラッパー     | 追加（**これが実設定**） | 同上 6 tests（うち notify.env を評価しないこと・CRLF・引用符・`=`/`&` を含むパス）が pass |
 | 本文 → ラッパー → webhook の接続     | 実装                     | 同上 2 tests（本文を `ExecStart` と同じ形で実行し、送信と exit 0 を確認）                 |
+| メール送信 `notify-mail.mjs`（B3-2） | 追加                     | `tests/unit/notify-mail.test.ts` の 28 tests が pass                                      |
+| メール用ラッパー（B3-2）             | 追加                     | 同上（notify.env を評価しない・宛先/秘密を出さない・本文 → exit 4 の接続）                |
+| メールの実送信（B3-2）               | **未実施**（所有者）     | 宛先と SMTP は所有者が決める（§8-6）                                                      |
 | 既存の通知仕様（本文・unit・権限）   | 変更なし                 | `scripts/ops/tests/onfailure-notify.test.sh` = PASS 156 / FAIL 0                          |
 | `MIRAI_SF_NOTIFY_URL` 未設定時の動作 | 実機で確認               | exit 2・送信なし（§6-2）                                                                  |
 | 宛先の決定・実送信                   | **未実施**（所有者）     | 本書は宛先を既定にしない                                                                  |
@@ -172,45 +175,15 @@ echo $?   # 0=送信 OK（＝実際に送信される）/ 1=送信失敗 / 2=設
 - 認証は URL のパス（推測不能な値）で行う。クエリ・基本認証は実装が拒否する。
 - 受信側は `unit`・`result` を**外部入力として検証**する（本文が形式を保証するが、受信側で長さ・文字種を確認する）。
 
-### 5-2. メール（任意・SMTP）
+### 5-2. メール（SMTP・実装済み）
 
-- **本リポジトリには実装していない（未検証の例）**。導入する場合は所有者が用意・検証する。
+- 実装は `scripts/ops/notify-mail.mjs`（nodemailer）とラッパー `scripts/ops/notify-mail-run.sh`。
+  設定・置き場所・終了コードは **§8** を参照する。
 - 秘密（SMTP のユーザー・パスワード）は `notify.env` だけに置く。コマンドライン引数・unit・リポジトリに書かない
   （`ps` で見える）。
-- `MIRAI_SF_NOTIFY_CMD` をメール用ラッパーに差し替える（webhook と排他。両方送るなら中継スクリプトを作る）。
-- 例（`~/.local/bin/mirai-sf-notify-email`、0700。**未検証**）: `notify.env` を値として読み、`python3` の
-  `smtplib` で送る。`notify.env` に `SMTP_HOST` / `SMTP_PORT` / `SMTP_USER` / `SMTP_PASS` / `SMTP_FROM` / `SMTP_TO` を足す。
-
-```python
-#!/usr/bin/env python3
-# 例（未検証）。notify.env を「値として」読み、SMTP で 1 通送る。秘密は notify.env のみ。
-import os, smtplib, ssl, sys
-from email.message import EmailMessage
-
-cfg = os.path.join(os.path.expanduser("~"), ".config/mirai-sf/notify.env")
-values = {}
-with open(cfg, encoding="utf-8") as handle:
-    for line in handle:
-        line = line.rstrip("\r\n")
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, value = line.split("=", 1)
-        values[key.strip()] = value.strip().strip('"').strip("'")
-
-unit, result, at = sys.argv[1], sys.argv[2], sys.argv[3]
-msg = EmailMessage()
-msg["Subject"] = f"[mirai-sf] {unit} failed ({result})"
-msg["From"] = values["SMTP_FROM"]
-msg["To"] = values["SMTP_TO"]
-msg.set_content(f"unit={unit}\nresult={result}\nat={at}\n")
-with smtplib.SMTP(values["SMTP_HOST"], int(values.get("SMTP_PORT", "587")), timeout=20) as smtp:
-    smtp.starttls(context=ssl.create_default_context())
-    smtp.login(values["SMTP_USER"], values["SMTP_PASS"])
-    smtp.send_message(msg)
-```
-
-- 終了コードは 0/1/2 を webhook と同じ意味で返すこと（本文は非 0 を exit 4 として unit を failed にする）。
-  上の例は終了コードの作り分けをしていない（例外時は Python の既定で 1）。導入する場合は作り分ける。
+- `MIRAI_SF_NOTIFY_CMD` をメール用ラッパーに差し替える（**webhook と排他。どちらか 1 つ**。両方送るなら
+  中継スクリプトを作る）。
+- **実メールの送信は未実施**（宛先と SMTP は所有者が決める。§8-6）。
 
 ## 6. 検証（実施したこと・していないこと）
 
@@ -240,7 +213,7 @@ $ echo $?
 
 - 実際の宛先への送信（宛先が未決定。所有者が決めて §4-4 で確認する）。
 - 実機への配備（`~/.local/bin` へのコピー、`notify.env` の作成、unit の起動）。
-- メール（SMTP）経路の実装・検証（§5-2 は例）。
+- メール（SMTP）の実送信（実装・テストは §8。宛先と SMTP が未決定のため、実メールは送っていない）。
 - systemd の `EnvironmentFile=` を使う方式の検証（本書では採用しない。§2）。
 
 ## 7. 運用・注意
@@ -256,11 +229,104 @@ $ echo $?
   （`02-runbook.md` §10 の 5 unit＋今回追加分）。`Restart=always` で再起動する unit は failed にならないため
   通知されない（`64` §5-4 の残課題）。
 
-## 8. 参照
+## 8. メール通知（実装・2026-12-08 追加 / B3-2）
+
+- 目的: `MIRAI_SF_NOTIFY_CMD` の送信先を HTTP webhook ではなくメール（SMTP）にできるようにする。
+- 範囲: リポジトリ内の実装・テスト・手順のみ。**SMTP の用意・実メール送信・実機への配備は未実施**（所有者）。
+- 対象 main: `054c478a`。作業: worktree `/mnt/storage/Software-Factory/wt-b3-dev`（ブランチ `auto/b3-dev`）。
+- 実装の正本はスクリプトのコメント（`scripts/ops/notify-mail.mjs`）。以下は運用手順としての要約。
+
+### 8-1. 構成
+
+| ファイル                         | 役割                                                                                      |
+| -------------------------------- | ----------------------------------------------------------------------------------------- |
+| `scripts/ops/notify-mail.mjs`    | unit/result/at を受け、nodemailer で 1 通送る。`createTransport` は注入可能（テスト用）。 |
+| `scripts/ops/notify-mail-run.sh` | notify.env を「値として」読み、`node notify-mail.mjs` を exec（シェル評価しない）。       |
+| `scripts/ops/notify-mail.d.mts`  | 上記 .mjs の型（テストが import する）。                                                  |
+| `tests/unit/notify-mail.test.ts` | 28 tests（成功・送信失敗・設定不正・宛先検証・秘密非出力・ラッパー・本文接続）。          |
+
+### 8-2. 環境変数（notify.env にだけ書く）
+
+| 変数                        | 必須                 | 値                                                                     |
+| --------------------------- | -------------------- | ---------------------------------------------------------------------- |
+| `MIRAI_SF_NOTIFY_MAIL_TO`   | 必須                 | カンマ区切りのメールアドレス（1〜20 件）。空白は区切りの前後だけ許す。 |
+| `MIRAI_SF_NOTIFY_MAIL_FROM` | 任意                 | 既定 `mirai-sf@localhost`。                                            |
+| `MIRAI_SF_SMTP_HOST`        | 必須（メール送信時） | SMTP ホスト。未設定は「設定なし」= 送信せず exit 2。                   |
+| `MIRAI_SF_SMTP_PORT`        | 任意                 | 1〜65535。既定 587。                                                   |
+| `MIRAI_SF_SMTP_SECURE`      | 任意                 | `true` / `false`。既定 `false`（STARTTLS）。                           |
+| `MIRAI_SF_SMTP_USER`        | 任意                 | 設定するときは `MIRAI_SF_SMTP_PASS` も必要（片方だけは設定不正）。     |
+| `MIRAI_SF_SMTP_PASS`        | 任意                 | 設定するときは `MIRAI_SF_SMTP_USER` も必要。                           |
+
+### 8-3. notify.env の設定例
+
+```bash
+# 既存の notify.env（0600）に追記する。webhook を使う場合は MIRAI_SF_NOTIFY_URL 側だけを残す。
+MIRAI_SF_NOTIFY_CMD=/home/kensan/.local/share/mirai-sf-prod/current/scripts/ops/notify-mail-run.sh
+MIRAI_SF_NOTIFY_MAIL_TO=ops@example.com
+MIRAI_SF_NOTIFY_MAIL_FROM=mirai-sf@example.com
+MIRAI_SF_SMTP_HOST=smtp.example.com
+MIRAI_SF_SMTP_PORT=587
+MIRAI_SF_SMTP_SECURE=false
+MIRAI_SF_SMTP_USER=CHANGE_ME
+MIRAI_SF_SMTP_PASS=CHANGE_ME
+```
+
+- `MIRAI_SF_NOTIFY_CMD` は**ラッパー**の絶対パス（スクリプトを直接指定すると設定が届かず exit 2）。
+- 秘密は notify.env だけ。値は `KEY=value` で書き、`export`・引用符・行末コメントは書かない
+  （ラッパーは引用符と CR を落とすが、パスワードに引用符を含めない）。
+- ログ（journal）に出るのは結果と宛先の件数だけ。アドレス全文・SMTP ユーザー・パスワード・ホストは出さない。
+  件名・本文も unit/result/at だけ（スタックを入れない）。
+
+### 8-4. ラッパーの置き方（nodemailer が解決できる位置）
+
+- `notify-mail.mjs` は nodemailer（`package.json` の dependencies）を使うため、**node_modules が解決できる位置**に置く。
+  例: `~/.local/share/mirai-sf-prod/current/scripts/ops/`（`current/node_modules` がある）。
+- **2 つは同じディレクトリ**に置く（ラッパーは `$(dirname "$0")/notify-mail.mjs` を実行する）。
+- `~/.local/bin` へ単体コピーすると nodemailer を解決できず exit 2（「nodemailer を解決できません」）。
+  webhook は依存なしで `~/.local/bin` に置けるが、mail は置き場所が違う。
+- 実機で確認したこと（2026-12-08、Node 22.22.3）:
+  - node_modules を祖先に持つ一時ツリーにコピーして実行 → nodemailer を解決して SMTP 接続まで進む（接続拒否で exit 1）。
+  - node_modules の無いディレクトリにコピーして実行 → exit 2・「nodemailer を解決できません」・送信なし。
+
+### 8-5. `MIRAI_SF_NOTIFY_CMD` にどちらを指定するか
+
+- **webhook か mail のどちらか 1 つ**。unit は `MIRAI_SF_NOTIFY_CMD` を 1 つだけ実行する。
+- webhook: `.../notify-webhook-run.sh`（依存なし。`~/.local/bin` に置ける）
+- mail: `.../notify-mail-run.sh`（nodemailer が解決できるリリースツリー内）
+- 切り替えは notify.env の `MIRAI_SF_NOTIFY_CMD` の 1 行だけ。`MIRAI_SF_NOTIFY_URL` と `MIRAI_SF_SMTP_*` は
+  同時に書いても、選んだラッパーが読む方だけを使う（両方送る仕組みは無い）。
+- 外部送信を止めるとき: `rm ~/.config/mirai-sf/notify.env`（本文が「notify.env が無い」で exit 0・送信なし）。
+
+### 8-6. 終了コード・失敗時の見え方・未実施のこと
+
+| 終了コード | 意味                                              | 本文（`mirai-sf-onfailure`）の扱い                                            |
+| ---------- | ------------------------------------------------- | ----------------------------------------------------------------------------- |
+| 0          | 送信 OK                                           | `外部送信 OK` を journal に出して exit 0（unit は success）                   |
+| 1          | 送信失敗（接続・認証・SMTP の拒否など）           | `外部送信に失敗（exit=1。ローカル記録は済み）` → **exit 4（unit は failed）** |
+| 2          | 引数・設定が不正（送信しない。SMTP 未設定もここ） | 同上 → **exit 4（unit は failed）**                                           |
+
+- 送信に失敗してもローカル記録（`alerts.jsonl`・journal err）は先に済んでいる。exit 4 は「通知経路の異常」で、
+  `systemctl --user --failed` に `mirai-sf-onfailure@…` が出る。
+- **実メールの送信は未実施**（宛先と SMTP は所有者が決める）。ラッパーを実行すると実メールが送られるので、
+  送ってよいと決めてから行う。送信せずに確認できるのは次の 2 つ（どちらも exit 2・送信なし）:
+
+```bash
+env -u MIRAI_SF_NOTIFY_MAIL_TO node scripts/ops/notify-mail.mjs mirai-sf-test.service exit-code 2026-12-08T00:00:00Z
+echo $?   # 2
+
+env -u MIRAI_SF_SMTP_HOST MIRAI_SF_NOTIFY_MAIL_TO=ops@example.com \
+  node scripts/ops/notify-mail.mjs mirai-sf-test.service exit-code 2026-12-08T00:00:00Z
+echo $?   # 2
+```
+
+## 9. 参照
 
 - `deploy/systemd/mirai-sf-onfailure.body.sh`（本文の正本・検査仕様・exit 0/2/3/4）
 - `deploy/systemd/mirai-sf-onfailure@.service`（unit。ExecStart は本文から生成）
 - `scripts/ops/notify-webhook.mjs` / `scripts/ops/notify-webhook-run.sh`
+- `scripts/ops/notify-mail.mjs` / `scripts/ops/notify-mail-run.sh` / `scripts/ops/notify-mail.d.mts`（§8）
 - `tests/unit/notify-webhook.test.ts`
+- `tests/unit/notify-mail.test.ts`
 - `scripts/ops/tests/onfailure-notify.test.sh`（既存の通知仕様の回帰）
+- `72-batch3-notification-20261208.md`（メール通知の実装・検証・未実施・残課題）
 - `02-runbook.md` §10、`64-production-hardening-result-20261207.md` §5-3
