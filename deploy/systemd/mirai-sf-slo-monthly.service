@@ -1,0 +1,21 @@
+# SLO の月次評価（B7-6）。前月（JST の暦月）の本番・Staging の可用性を評価する。
+# `scripts/ops/slo-monthly.mjs` を実行し、結果を ~/.local/state/mirai-sf/slo/monthly-YYYY-MM.json へ
+# 0600 で書く（--write）。DB は使わない（state の availability/YYYY-MM.jsonl の読み取りのみ）。
+# 30 日分未満は insufficient（exit 0）、揃っていれば目標 99.5% と比較して pass/fail（fail は exit 1）。
+# 失敗したら mirai-sf-onfailure@.service でローカル記録（alerts.jsonl＋journal err）。runbook §10
+# 実行元は current ではなく常設のチェックアウト。有効化は Lead が行う。
+[Unit]
+Description=Mirai SF monthly SLO evaluation (previous month)
+After=network.target
+# 失敗したら mirai-sf-onfailure@.service でローカル記録（alerts.jsonl＋journal err）。runbook §10
+OnFailure=mirai-sf-onfailure@%n.service
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/.nvm/versions/node/v22.22.3/bin:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+WorkingDirectory=%h/Projects/Software-Factory-Project
+ExecStart=/usr/bin/env node scripts/ops/slo-monthly.mjs --write
+TimeoutStartSec=300
+SyslogIdentifier=mirai-sf-slo-monthly
+StandardOutput=journal
+StandardError=journal

@@ -1,0 +1,15 @@
+# SLO の月次評価を毎月 1 日 08:00 JST に実行する（B7-6）。対象は前月（JST の暦月）。
+# 本番の日次保守（毎日 08:35）より前に、月初に 1 回だけ実行する。
+# Persistent=true で停止・サスペンド中の回を再開後に 1 回だけ補う。
+# 有効化は Lead が行う（実機 unit の配備は repo 側の変更と分離する）。
+[Unit]
+Description=Monthly SLO evaluation for Mirai SF (1st 08:00 JST)
+
+[Timer]
+OnCalendar=*-*-1 08:00:00 Asia/Tokyo
+AccuracySec=1min
+Persistent=true
+Unit=mirai-sf-slo-monthly.service
+
+[Install]
+WantedBy=timers.target

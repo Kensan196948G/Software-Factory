@@ -113,7 +113,7 @@ else
   pass "ExecStart は git ワークツリーのスクリプトに依存しない（/bin/sh のみ）"
 fi
 if grep -qx 'OnFailure=' "$UNIT"; then pass "通知 unit 自身は OnFailure を空にする（再帰しない）"; else fail "通知 unit 自身の OnFailure= が空でない"; fi
-for u in mirai-sf-prod-healthcheck mirai-sf-prod-backup mirai-sf-prod-restore-drill mirai-sf-prod-rto-drill mirai-sf-healthcheck mirai-sf-autofollow mirai-sf-tunnel; do
+for u in mirai-sf-prod-healthcheck mirai-sf-prod-backup mirai-sf-prod-restore-drill mirai-sf-prod-rto-drill mirai-sf-healthcheck mirai-sf-autofollow mirai-sf-tunnel mirai-sf-audit-archive mirai-sf-prod-audit-archive mirai-sf-slo-monthly; do
   if grep -qx 'OnFailure=mirai-sf-onfailure@%n.service' "$ROOT/deploy/systemd/$u.service"; then
     pass "$u.service に OnFailure=mirai-sf-onfailure@%n.service がある"
   else
