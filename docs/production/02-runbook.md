@@ -312,46 +312,12 @@ systemctl --user --failed
 
 `alerts.jsonl` に記録が増えていたら、記録された unit の journal を見て §9 の一次対応へ進む。疎通確認で書いた `test` の行は残してよい（記録は追記のみ。消す場合は手で編集する）。
 
-## 11. RTO 訓練
+## 11. Access・ロール・タイマーと RTO 訓練の運用（2026-11-29 追加、2026-12-08 統合）
 
-`scripts/ops/rto-drill.sh`（`pnpm ops:prod:rto-drill`）は、本番を止めずに「検知→判断→別DBへ最新の R2 dump を復元→検証→切替判断」までの所要時間を段階ごとに計測するリハーサル（2026-11-05 追加。実施は Lead）。
-
-| 段階              | 内容                                                                                                                                                                                            |
-| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `detect`          | 監視の状態（prod の `healthcheck.json`・`alerts.jsonl`）を読む。訓練では実行開始（宣言）を検知時刻とする                                                                                        |
-| `decide`          | current リリース・最新の R2 送信記録・一時ポート・一時DB名（`mirai_sf_rto_<ts>`）を確定。前提が欠けていればここで止まる                                                                         |
-| `fetch`           | R2 から dump と manifest を取得し、送信記録の SHA-256・サイズと照合（`offsite-drill` と同等）。`--local` ならローカルの最新 dump                                                                |
-| `restore`         | 一時DBを作って `pg_restore`                                                                                                                                                                     |
-| `verify`          | manifest（件数・監査ログ末尾ハッシュ）との完全一致と `scripts/db.ts verify`（ハッシュ連鎖）                                                                                                     |
-| `api`             | current リリースの API を一時DB・`127.0.0.1:8789`（`MAIL_MODE=off`）で起動し、`/healthz` が `status=ok`・`db.ok=true`・commit 一致・`environment=production` になるまで（プロキシを経由しない） |
-| `switch_decision` | 切替判断の記録だけ（本番の切替・DNS・Access・サービスは変更しない）                                                                                                                             |
-| `cleanup`         | 一時 API を停止し、一時DBを削除（名前が `mirai_sf_rto_` で始まり本番DB名と異なることを検査してから DROP）                                                                                       |
-
-```bash
-cd /mnt/storage/Software-Factory/Software-Factory
-
-# 1. 前提の確認（R2 取得・DB 作成・API 起動はしない。レポートも書かない）
-pnpm ops:prod:rto-drill --dry-run
-
-# 2. 実施（標準出力に JSON。進行ログは標準エラー。レポートは ~/.local/state/mirai-sf-prod/rto-drill/ に 0600 で保存）
-pnpm --silent ops:prod:rto-drill > /tmp/rto-drill.json
-node -e 'const r=require("/tmp/rto-drill.json"); console.log(r.result, r.totalSeconds, r.withinTarget); for (const s of r.stages) console.log(s.name, s.seconds, s.ok)'
-
-# R2 の認証（wrangler login）が使えないときの代替（ローカルの最新 dump を使う）
-pnpm ops:prod:rto-drill --local
-```
-
-- 出力 JSON: `result`（ok/failed）、`totalSeconds`、`targetMinutes`（既定 30。`MIRAI_SF_RTO_TARGET_MIN`）、`withinTarget`、`stages[]`（`name`・`startedAt`・`endedAt`・`seconds`・`ok`・`note`）、`release.commit`、`backup.file`・`ageMinutes`、`tempDb`、`tempDbRemaining`（一時DBが残ったら true）、`reportSaved`。
-- レポートファイルの保存は任意。保存できなかった場合も終了コードは変えず、JSON の `reportSaved=false` と標準エラーの注意で示す（標準出力の JSON が正本なので、上の例のようにリダイレクトして控える）。dry-run は保存しないので `reportSaved=null`。
-- prod.conf の値は `with-env.mjs` 経由で読むだけで表示しない。一時 API には `DATABASE_URL`（一時DB）・`PORT`・`HOST=127.0.0.1`・`MAIL_MODE=off` を上書きして渡す。API と wrangler の出力本文は表示しない。
-- 終了コード: 0=成功、1=失敗（一時DBは削除済み）、2=一時DBを削除できなかった（`tempDbRemaining=true`。ログと JSON の `tempDb` の名前で `dropdb --maintenance-db=postgres --force mirai_sf_rto_…` を手動で実行する）。
-- 一時ポートは既定 8789（`MIRAI_SF_RTO_PORT`）。8781/8782/8783 と使用中のポートは拒否する。
-- **範囲**: これは「復元して検証し、切替できると判断するまで」の計測。本番の受付停止・切替・Access 確認・受付再開は含まない。全体の RTO（検知から受付再開まで）は、この結果に切替手順（§6 の rollback・§3 の切替）の実測を足して見積もる。結果は `docs/production/07-slo-and-measurement.md` の RTO 欄へ記録する。
-- 検証: `pnpm test:ops`（`scripts/ops/tests/rto-drill.test.sh`。偽 pg クライアント・偽 wrangler・偽 API で、DB 名ガード・dry-run・各段階・失敗時の後片付けを確認）。
-
-## 11. Access・ロール・タイマーの運用（2026-11-29 追加）
-
-Cloudflare Access の許可と、アプリ内の利用者・ロール、監視タイマーの正本と手順をまとめる。
+Cloudflare Access の許可と、アプリ内の利用者・ロール、監視タイマーの正本と手順、RTO 訓練の手順をまとめる。
+もとは `## 11` が 2 つ（RTO 訓練と Access・ロール・タイマー）に分かれていたため、番号の重複を解消して
+1 つにまとめた。**Access・ロール・タイマーは §11-1〜§11-4、RTO 訓練は §11-5**。既存の参照
+（§11-4・§12-1〜§12-6・「runbook §10」）は変えていない。
 秘密値（トークン・パスワード）とメールアドレスは**画面・ログ・リポジトリに出さない**。
 
 ### 11-1. Access の許可（ログインできる人）
@@ -400,22 +366,60 @@ NODE_PATH=<repo>/node_modules node ~/.local/share/mirai-sf/ops/provision-roles.c
 
 ### 11-4. タイマー（2026-11-29 に有効化、2026-12-08 に追記）
 
-| タイマー                                                         | 周期            | 内容                                      |
-| ---------------------------------------------------------------- | --------------- | ----------------------------------------- |
-| `mirai-sf-healthcheck.timer` / `mirai-sf-prod-healthcheck.timer` | 5 分            | 外形監視（healthz・DB・バックアップ鮮度） |
-| `mirai-sf-prod-backup.timer`                                     | 毎時            | 本番バックアップ＋オフサイト送信          |
-| `mirai-sf-backup.timer`                                          | 毎日 02:30      | Staging バックアップ                      |
-| `mirai-sf-restore-drill.timer`                                   | 毎週 日曜 03:30 | Staging 復元訓練                          |
-| `mirai-sf-prod-restore-drill.timer`                              | 毎週 日曜 04:30 | 本番復元訓練                              |
-| `mirai-sf-health-snapshot.timer`                                 | 5 分            | 可用性の記録（`/healthz` ×2 を 1 行追記） |
-| `mirai-sf-alerts-digest.timer`                                   | 毎日 07:00      | 失敗監視の日次ダイジェスト                |
-| `mirai-sf-slo-report.timer`                                      | 毎日 07:30      | 可用性（SLO）の日次レポート               |
-| `mirai-sf-prod-reminders.timer`                                  | 毎日 08:35      | 本番の日次保守（滞留通知・下書き TTL）    |
-| `mirai-sf-autofollow.timer`                                      | 10 分           | Staging の origin/main 追従（ゲート後）   |
+| タイマー                                                         | 周期            | 内容                                                                      |
+| ---------------------------------------------------------------- | --------------- | ------------------------------------------------------------------------- |
+| `mirai-sf-healthcheck.timer` / `mirai-sf-prod-healthcheck.timer` | 5 分            | 外形監視（healthz・DB・バックアップ鮮度）                                 |
+| `mirai-sf-prod-backup.timer`                                     | 毎時            | 本番バックアップ＋オフサイト送信                                          |
+| `mirai-sf-backup.timer`                                          | 毎日 02:30      | Staging バックアップ                                                      |
+| `mirai-sf-restore-drill.timer`                                   | 毎週 日曜 03:30 | Staging 復元訓練                                                          |
+| `mirai-sf-prod-restore-drill.timer`                              | 毎週 日曜 04:30 | 本番復元訓練                                                              |
+| `mirai-sf-health-snapshot.timer`                                 | 5 分            | 可用性の記録（`/healthz` ×2 を 1 行追記）                                 |
+| `mirai-sf-alerts-digest.timer`                                   | 毎日 07:00      | 失敗監視の日次ダイジェスト                                                |
+| `mirai-sf-slo-report.timer`                                      | 毎日 07:30      | 可用性（SLO）の日次レポート                                               |
+| `mirai-sf-prod-reminders.timer`                                  | 毎日 08:35      | 本番の日次保守（滞留通知・下書き TTL）                                    |
+| `mirai-sf-autofollow.timer`                                      | 10 分           | Staging の origin/main 追従（ゲート後）                                   |
+| `mirai-sf-public-endpoint.timer`                                 | 毎日 06:45      | 外部外形監視（公開 URL の 302/Access・ローカル healthz・トンネル。§13-1） |
 
-- 下 5 行は 2026-12-08 にこの表へ追記した（`mirai-sf-autofollow.timer` は既存の運用、`mirai-sf-slo-report.timer` は同日追加）。時刻と記録の詳細は §12-1、可用性レポートは §12-3。
+- `health-snapshot`〜`autofollow` の 5 行は 2026-12-08 にこの表へ追記した（`mirai-sf-autofollow.timer` は既存の運用、`mirai-sf-slo-report.timer` は同日追加）。時刻と記録の詳細は §12-1、可用性レポートは §12-3。`mirai-sf-public-endpoint.timer` はバッチ3（同日）に追加した（§13-1）。
 - いずれも `Persistent=true` のため、**長期間止めた後に有効化すると即時実行される**。有効化前に負荷と時間帯を確認する。
 - 有効・次回時刻は `systemctl --user list-timers --all` で見る（unit の配備・有効化は Lead が行う）。
+
+### 11-5. RTO 訓練（2026-11-05 追加。実施は Lead）
+
+`scripts/ops/rto-drill.sh`（`pnpm ops:prod:rto-drill`）は、本番を止めずに「検知→判断→別DBへ最新の R2 dump を復元→検証→切替判断」までの所要時間を段階ごとに計測するリハーサル。
+
+| 段階              | 内容                                                                                                                                                                                            |
+| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `detect`          | 監視の状態（prod の `healthcheck.json`・`alerts.jsonl`）を読む。訓練では実行開始（宣言）を検知時刻とする                                                                                        |
+| `decide`          | current リリース・最新の R2 送信記録・一時ポート・一時DB名（`mirai_sf_rto_<ts>`）を確定。前提が欠けていればここで止まる                                                                         |
+| `fetch`           | R2 から dump と manifest を取得し、送信記録の SHA-256・サイズと照合（`offsite-drill` と同等）。`--local` ならローカルの最新 dump                                                                |
+| `restore`         | 一時DBを作って `pg_restore`                                                                                                                                                                     |
+| `verify`          | manifest（件数・監査ログ末尾ハッシュ）との完全一致と `scripts/db.ts verify`（ハッシュ連鎖）                                                                                                     |
+| `api`             | current リリースの API を一時DB・`127.0.0.1:8789`（`MAIL_MODE=off`）で起動し、`/healthz` が `status=ok`・`db.ok=true`・commit 一致・`environment=production` になるまで（プロキシを経由しない） |
+| `switch_decision` | 切替判断の記録だけ（本番の切替・DNS・Access・サービスは変更しない）                                                                                                                             |
+| `cleanup`         | 一時 API を停止し、一時DBを削除（名前が `mirai_sf_rto_` で始まり本番DB名と異なることを検査してから DROP）                                                                                       |
+
+```bash
+cd /mnt/storage/Software-Factory/Software-Factory
+
+# 1. 前提の確認（R2 取得・DB 作成・API 起動はしない。レポートも書かない）
+pnpm ops:prod:rto-drill --dry-run
+
+# 2. 実施（標準出力に JSON。進行ログは標準エラー。レポートは ~/.local/state/mirai-sf-prod/rto-drill/ に 0600 で保存）
+pnpm --silent ops:prod:rto-drill > /tmp/rto-drill.json
+node -e 'const r=require("/tmp/rto-drill.json"); console.log(r.result, r.totalSeconds, r.withinTarget); for (const s of r.stages) console.log(s.name, s.seconds, s.ok)'
+
+# R2 の認証（wrangler login）が使えないときの代替（ローカルの最新 dump を使う）
+pnpm ops:prod:rto-drill --local
+```
+
+- 出力 JSON: `result`（ok/failed）、`totalSeconds`、`targetMinutes`（既定 30。`MIRAI_SF_RTO_TARGET_MIN`）、`withinTarget`、`stages[]`（`name`・`startedAt`・`endedAt`・`seconds`・`ok`・`note`）、`release.commit`、`backup.file`・`ageMinutes`、`tempDb`、`tempDbRemaining`（一時DBが残ったら true）、`reportSaved`。
+- レポートファイルの保存は任意。保存できなかった場合も終了コードは変えず、JSON の `reportSaved=false` と標準エラーの注意で示す（標準出力の JSON が正本なので、上の例のようにリダイレクトして控える）。dry-run は保存しないので `reportSaved=null`。
+- prod.conf の値は `with-env.mjs` 経由で読むだけで表示しない。一時 API には `DATABASE_URL`（一時DB）・`PORT`・`HOST=127.0.0.1`・`MAIL_MODE=off` を上書きして渡す。API と wrangler の出力本文は表示しない。
+- 終了コード: 0=成功、1=失敗（一時DBは削除済み）、2=一時DBを削除できなかった（`tempDbRemaining=true`。ログと JSON の `tempDb` の名前で `dropdb --maintenance-db=postgres --force mirai_sf_rto_…` を手動で実行する）。
+- 一時ポートは既定 8789（`MIRAI_SF_RTO_PORT`）。8781/8782/8783 と使用中のポートは拒否する。
+- **範囲**: これは「復元して検証し、切替できると判断するまで」の計測。本番の受付停止・切替・Access 確認・受付再開は含まない。全体の RTO（検知から受付再開まで）は、この結果に切替手順（§6 の rollback・§3 の切替）の実測を足して見積もる。結果は `docs/production/07-slo-and-measurement.md` の RTO 欄へ記録する。
+- 検証: `pnpm test:ops`（`scripts/ops/tests/rto-drill.test.sh`。偽 pg クライアント・偽 wrangler・偽 API で、DB 名ガード・dry-run・各段階・失敗時の後片付けを確認）。
 
 ## 12. 2026-12-08 時点の運用（バッチ2）
 
@@ -482,12 +486,14 @@ node scripts/ops/healthcheck.mjs --reset-restart-baseline     # 本番は MIRAI_
   `node scripts/ops/health-snapshot.mjs --report --days 30 --json` の出力を
   `~/.local/state/mirai-sf/slo/availability-YYYY-MM-DD.json` へ保存する（ディレクトリ 0700・ファイル 0600、
   一時ファイル → `mv` で原子的に置き換え）。`--days N`（既定 30）で期間を変えられる。
+  保存に成功した回に、**既定 90 日より古いレポートを削除**する（バッチ3で追加。`--keep-days N` で変更、
+  `--keep-days 0` で無効。対象は `availability-YYYY-MM-DD.json` の通常ファイルだけで、シンボリックリンクは消さない）。
 - 中身は `health-snapshot --report` の JSON そのまま: 環境別の `samples`・`successes`・`successRatePercent`・
   `maxConsecutiveFailures`・`lastSuccessAt`・`distinctCommits`、全体の `dataStatus`（`ok` / `incomplete`）と
   `reasons`。**目標 99.5% との比較は表示のみで、合否は判定しない**（`judgement: "not-made"`）。
 - 成功の定義は「HTTP 200 かつ appStatus=ok かつ db.ok≠false」。記録は healthcheck とは別の 5 分間隔の
   スナップショットで、**監視間隔の穴（実行されなかった時間）は反映されない**（レポートの `note` に明記）。
-- 終了コード: 0=保存できた / 1=保存できなかった、または集計が不完全（サンプル 0・読めない行がある）。
+- 終了コード: 0=保存できた / 1=保存できなかった、集計が不完全（サンプル 0・読めない行がある）、または古いレポートの削除に失敗。
   不完全な場合も**ファイルは残す**（証跡を捨てない）。失敗は `OnFailure` で `alerts.jsonl` に残る（§10）。
 - 手動で見る:
 
@@ -542,3 +548,29 @@ ls -l <release>/node_modules/.bin/tsx     # 無ければ pnpm install --frozen-l
 - 実測（2026-12-08、読み取りのみ）: `releases/18d6dd999cf756a7d7711d2751a69a2422dc8c44/node_modules/.bin/tsx`
   と `current`（`a65b1d65…`）の同ファイルの存在を確認した。§6 の 2026-11-29 の演習は、依存ディレクトリが
   失われたリリースで起動できなかった例（`Cannot find package 'fastify'`）である。
+
+## 13. 2026-12-08 時点の運用（バッチ3）
+
+バッチ3で追加した外部外形監視をまとめる（SLO 日次レポートの保持期間は §12-3 に追記した）。
+§7・§10・§11-4・§12 への追記であり、既存の手順を置き換えるものではない。
+
+### 13-1. 外部外形監視（公開 URL・ローカル healthz・トンネル）
+
+- `scripts/ops/public-endpoint-check.mjs` を `mirai-sf-public-endpoint.timer` が毎日 06:45 JST に実行する
+  （`Persistent=true`。有効化は Lead）。
+- 確認する内容: (1) 公開 URL 2 本（`sf.mirai-dx-platform.com` / `sf-prod.mirai-dx-platform.com`）が
+  未認証で **HTTP 302** を返し、`location` が `*.cloudflareaccess.com` であること（**リダイレクトは追わない**。
+  記録するのは `location` のホストだけ）、(2) ローカルの `/healthz`（`127.0.0.1:8782` / `8783`）が
+  200・`status=ok`・`db.ok=true`、(3) `mirai-sf-tunnel.service` / `mirai-sf-prod-tunnel.service` が active。
+- 記録: `~/.local/state/mirai-sf/public-endpoint/YYYY-MM.jsonl`（JST の月。ディレクトリ 0700・ファイル 0600、
+  1 行 1 回の追記）。クエリ・パス・本文・Cookie は記録しない（秘密・トークンは扱わない）。
+- 到達できない・タイムアウト・期待外の応答・トンネル停止・記録失敗は **exit 1**（`reachable:false` も記録し、
+  失敗を隠さない）。失敗は `OnFailure` で `alerts.jsonl` に残る（§10）。
+- 手動で見る:
+
+```bash
+cd /mnt/storage/Software-Factory/Software-Factory
+node scripts/ops/public-endpoint-check.mjs --dry-run          # 確認だけ（記録しない）
+node scripts/ops/public-endpoint-check.mjs --json             # 記録して JSON を出す
+tail -n 1 ~/.local/state/mirai-sf/public-endpoint/"$(TZ=Asia/Tokyo date +%Y-%m)".jsonl
+```
