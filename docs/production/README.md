@@ -13,6 +13,7 @@
 - [64-production-hardening-result-20261207.md](64-production-hardening-result-20261207.md) — 本番ハードニング 10ステップ 実施記録（2026-12-07）
 - [70-batch2-result-20261208.md](70-batch2-result-20261208.md) — バッチ2 実施記録（2026-12-08 / 再起動監視・通知・SLO日次レポート・受入半自動化・依存更新・監査CI）
 - [73-batch3-result-20261208.md](73-batch3-result-20261208.md) — バッチ3 実施記録（2026-12-08 / メール通知・SLO保持・外形監視・runbook整理・性能再測・門禁資料更新）
+- [76-batch4-result-20261208.md](76-batch4-result-20261208.md) — バッチ4 実施記録（2026-12-08 / RTO修正・通知E2E・SLO保持実証・回転・索引・受入/門禁ドラフト）
 
 ## 全記録（ファイル名順）
 
@@ -80,3 +81,6 @@
 - [71-batch3-ops-20261208.md](71-batch3-ops-20261208.md) — バッチ3 運用整備（SLO レポート保持期間・runbook §11 統合・外部外形監視）2026-12-08
 - [71-perf-20261208.md](71-perf-20261208.md) — 一覧（list-filter）の性能再測（2026-12-08）
 - [72-batch3-notification-20261208.md](72-batch3-notification-20261208.md) — バッチ3 通知（メール通知の実装・B3-2）2026-12-08
+- [74-batch4-ops-20261208.md](74-batch4-ops-20261208.md) — バッチ4 運用整備（SLO 保持の実削除確認・public-endpoint 記録の月次ローテーション）2026-12-08
+- [74-business-acceptance-checklist-20261208.md](74-business-acceptance-checklist-20261208.md) — 本番 業務受入 チェックリスト（2026-12-08）
+- [75-gate-application-draft-20261208.md](75-gate-application-draft-20261208.md) — 品質門禁 申請・承認ドラフト（2026-12-08 18:45 JST）
