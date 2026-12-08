@@ -323,3 +323,175 @@ describe('alerts-report.mjs', () => {
     }
   });
 });
+
+// --- B5-6: 直近24時間の可用性（availability/YYYY-MM.jsonl）とバックアップ鮮度（backups/*.dump） ---
+
+const MINUTE = 60 * 1000;
+
+/** availability の 1 行（health-snapshot が書く形）。作り物の値だけを使う。 */
+function availabilityLine(at: string, overrides: Record<string, unknown> = {}) {
+  return {
+    at,
+    env: 'staging',
+    httpStatus: 200,
+    ms: 100,
+    appStatus: 'ok',
+    commit: 'abcdef0',
+    dbOk: true,
+    error: null,
+    ...overrides,
+  };
+}
+
+function writeAvailability(dir: string, records: unknown[]) {
+  const month = new Date().toISOString().slice(0, 7);
+  const target = join(dir, 'availability');
+  mkdirSync(target, { recursive: true, mode: 0o700 });
+  writeFileSync(join(target, `${month}.jsonl`), `${records.map((record) => JSON.stringify(record)).join('\n')}\n`, {
+    mode: 0o600,
+  });
+}
+
+/** backup.sh と同じ命名（<db>-YYYYMMDDTHHMMSSZ.dump）で、指定の経過分の dump を作る。 */
+function writeDump(dir: string, minutesAgo: number, dbName = 'mirai_sf_test') {
+  const stamp = new Date(Date.now() - minutesAgo * MINUTE)
+    .toISOString()
+    .replace(/[-:]/g, '')
+    .replace(/\.\d{3}Z$/, 'Z');
+  const target = join(dir, 'backups');
+  mkdirSync(target, { recursive: true, mode: 0o700 });
+  writeFileSync(join(target, `${dbName}-${stamp}.dump`), 'synthetic dump', { mode: 0o600 });
+}
+
+describe('alerts-report.mjs（B5-6 可用性24h・バックアップ鮮度）', () => {
+  it('24時間の可用性を集計する（サンプル・成功率・連続失敗最大。24時間より古い記録は数えない）', async () => {
+    writeAvailability(staging, [
+      availabilityLine(isoAgo(60 * MINUTE)),
+      availabilityLine(isoAgo(2 * 60 * MINUTE), { httpStatus: 500, appStatus: 'error', dbOk: null }),
+      availabilityLine(isoAgo(3 * 60 * MINUTE), { dbOk: false }),
+      availabilityLine(isoAgo(4 * 60 * MINUTE)),
+      availabilityLine(isoAgo(5 * 60 * MINUTE)),
+      availabilityLine(isoAgo(30 * 60 * MINUTE)), // 24 時間より古い
+    ]);
+    writeAvailability(production, [availabilityLine(isoAgo(60 * MINUTE), { env: 'production' })]);
+
+    const { code, json, out } = await run(['--json']);
+    expect(code, out).toBe(0); // 失敗アラート・失敗 unit は無い（可用性は参考情報）
+    expect(json.availability24h.window).toMatchObject({ hours: 24 });
+    expect(json.availability24h.staging).toMatchObject({
+      samples: 5,
+      successes: 3,
+      failures: 2,
+      successRate: 0.6,
+      maxConsecutiveFailures: 2,
+      outsideWindow: 1,
+      invalidLines: 0,
+    });
+    expect(json.availability24h.production).toMatchObject({ samples: 1, successes: 1, maxConsecutiveFailures: 0 });
+
+    const text = await run([], false);
+    expect(text.out).toContain('可用性24h  : サンプル 5 件（成功 3 = 60%、連続失敗最大 2）');
+    expect(text.out).toContain('可用性24h  : サンプル 1 件（成功 1 = 100%、連続失敗最大 0）');
+    expectNoSecrets(text.out);
+  });
+
+  it('バックアップ鮮度は両環境の最新 dump の経過分を出す（複数 dump の最新・symlink は数えない）', async () => {
+    writeDump(staging, 200);
+    writeDump(staging, 90);
+    writeDump(production, 10, 'mirai_sf_prod');
+    // 通常ファイルでない dump は数えない
+    const outside = join(home, 'outside.dump');
+    writeFileSync(outside, 'x', { mode: 0o600 });
+    symlinkSync(outside, join(staging, 'backups', 'mirai_sf_test-20990101T000000Z.dump'));
+    // dump 以外のファイルは対象外
+    writeFileSync(join(staging, 'backups', 'mirai_sf_test-20990101T000000Z.manifest.tsv'), 'x', { mode: 0o600 });
+
+    const { code, json, out } = await run(['--json']);
+    expect(code, out).toBe(0);
+    expect(json.backups.staging).toMatchObject({ exists: true, dumps: 2, skipped: 1 });
+    expect(json.backups.staging.ageMinutes).toBeGreaterThanOrEqual(89);
+    expect(json.backups.staging.ageMinutes).toBeLessThanOrEqual(91);
+    expect(json.backups.production.ageMinutes).toBeGreaterThanOrEqual(9);
+    expect(json.backups.production.ageMinutes).toBeLessThanOrEqual(11);
+
+    const text = await run([], false);
+    expect(text.out).toContain('バックアップ: 最新 ');
+    expect(text.out).toContain('分前、dump 2 件');
+    expectNoSecrets(text.out);
+  });
+
+  it('可用性・バックアップが無くても従来どおり exit 0（記録なしを失敗にしない）', async () => {
+    const { code, json, out } = await run(['--json']);
+    expect(code, out).toBe(0);
+    for (const name of ['staging', 'production']) {
+      expect(json.availability24h[name]).toMatchObject({ samples: 0, successRate: null, maxConsecutiveFailures: 0 });
+      expect(json.backups[name]).toMatchObject({ exists: false, latestAt: null, ageMinutes: null });
+    }
+    const text = await run([], false);
+    expect(text.out).toContain('可用性24h  : サンプルなし');
+    expect(text.out).toContain('バックアップ: 記録なし');
+  });
+
+  it('既存の --json キーと終了コードを保ったまま availability24h / backups を追加する', async () => {
+    writeAlerts(staging, [alertLine(isoAgo(60 * MINUTE), 'mirai-sf-backup.service')]);
+    const { code, json, out } = await run(['--json']);
+    expect(code, out).toBe(1); // 既存どおり: 期間内の失敗アラートあり
+    for (const key of [
+      'version',
+      'tool',
+      'generatedAt',
+      'note',
+      'window',
+      'systemd',
+      'environments',
+      'verdict',
+      'reasons',
+      'warnings',
+    ]) {
+      expect(json, key).toHaveProperty(key);
+    }
+    expect(json.version).toBe(1);
+    expect(json.environments.staging.alerts.inWindow).toBe(1);
+    expect(json).toHaveProperty('availability24h.staging.samples');
+    expect(json).toHaveProperty('backups.production.ageMinutes');
+    expect(json.reasons.join('\n')).toContain('期間内の失敗アラートが 1 件あります');
+  });
+
+  it('壊れた可用性の行は参考情報（警告）に留め、既存の終了コードを変えない', async () => {
+    const month = new Date().toISOString().slice(0, 7);
+    const target = join(staging, 'availability');
+    mkdirSync(target, { recursive: true, mode: 0o700 });
+    writeFileSync(
+      join(target, `${month}.jsonl`),
+      `{"at":"not-a-time","env":"staging"}\n${JSON.stringify(availabilityLine(isoAgo(60 * MINUTE)))}\n`,
+      { mode: 0o600 },
+    );
+    const { code, json, out } = await run(['--json']);
+    expect(code, out).toBe(0);
+    expect(json.availability24h.staging).toMatchObject({ samples: 1, invalidLines: 1 });
+    expect(json.warnings.join('\n')).toContain('24時間可用性に解釈できない行が 1 件');
+    const text = await run([], false);
+    expect(text.out).toContain('参考: staging: 24時間可用性に解釈できない行が 1 件');
+  });
+
+  it('availability のシンボリックリンクは追跡せず、警告に留める（終了コードは変えない）', async () => {
+    const outside = join(home, 'outside-availability.jsonl');
+    writeFileSync(outside, `${JSON.stringify(availabilityLine(isoAgo(60 * MINUTE)))}\n`, { mode: 0o600 });
+    const dir = join(staging, 'availability');
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    symlinkSync(outside, join(dir, `${new Date().toISOString().slice(0, 7)}.jsonl`));
+    const { code, json, out } = await run(['--json']);
+    expect(code, out).toBe(0);
+    expect(json.availability24h.staging.unreadable.join('\n')).toContain('通常ファイルではありません');
+    expect(out).not.toContain(outside);
+    expectNoSecrets(out);
+  });
+
+  it('バックアップディレクトリが通常のディレクトリでないときは警告に留める（終了コードは変えない）', async () => {
+    mkdirSync(staging, { recursive: true, mode: 0o700 });
+    writeFileSync(join(staging, 'backups'), 'not a directory', { mode: 0o600 });
+    const { code, json } = await run(['--json']);
+    expect(code).toBe(0);
+    expect(json.backups.staging.unreadable).toContain('通常のディレクトリではありません');
+  });
+});
