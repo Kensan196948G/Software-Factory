@@ -50,6 +50,8 @@ export interface SmtpTransportOptions {
   host: string;
   port: number;
   secure: boolean;
+  /** STARTTLS の強制（secure=false のときのみ）。true なら平文へフォールバックしない。 */
+  requireTLS?: boolean;
   auth?: { user: string; pass: string | null };
   connectionTimeout: number;
   greetingTimeout: number;

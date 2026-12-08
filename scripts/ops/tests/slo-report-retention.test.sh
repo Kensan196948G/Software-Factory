@@ -246,6 +246,43 @@ run_slo
 check "9-1 終了コード 0" assert_code 0
 check "9-2 0 件でもログに出す" assert_out_contains "古いレポートを削除しました: 0 件"
 
+printf '\n== 10. find の失敗は削除せず exit 1 ==\n'
+reset_slo
+touch_slo "availability-$OLD_400.json"
+mkdir -p "$TMP/fake-find"
+cat >"$TMP/fake-find/find" <<'FAKE'
+#!/bin/sh
+exit 1
+FAKE
+chmod +x "$TMP/fake-find/find"
+RUN_OUT="$(HOME="$TEST_HOME" MIRAI_SF_SLO_DIR="$SLO_DIR" PATH="$TMP/fake-find:$PATH" bash "$SLO_REPORT" 2>&1)"
+RUN_CODE=$?
+check "10-1 終了コード 1" assert_code 1
+check "10-2 古いファイルは残す" assert_exists "$SLO_DIR/availability-$OLD_400.json"
+check "10-3 列挙の失敗をログに出す" assert_out_contains "列挙に失敗"
+
+printf '\n== 11. rm の失敗は exit 1 でファイルを残す ==\n'
+reset_slo
+touch_slo "availability-$OLD_400.json"
+mkdir -p "$TMP/fake-rm"
+cat >"$TMP/fake-rm/rm" <<'FAKE'
+#!/bin/sh
+# 保存先の日次レポート本体（availability-YYYY-MM-DD.json）だけ失敗させる。
+# 一時ファイル（availability-YYYY-MM-DD.json.tmp.PID）や .err.PID は通常どおり消す。
+for a in "$@"; do
+  case "${a##*/}" in
+    availability-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].json) exit 1 ;;
+  esac
+done
+exec /bin/rm "$@"
+FAKE
+chmod +x "$TMP/fake-rm/rm"
+RUN_OUT="$(HOME="$TEST_HOME" MIRAI_SF_SLO_DIR="$SLO_DIR" PATH="$TMP/fake-rm:$PATH" bash "$SLO_REPORT" 2>&1)"
+RUN_CODE=$?
+check "11-1 終了コード 1" assert_code 1
+check "11-2 ファイルは残す" assert_exists "$SLO_DIR/availability-$OLD_400.json"
+check "11-3 削除の失敗をログに出す" assert_out_contains "削除に失敗"
+
 printf '\n結果: PASS=%d FAIL=%d\n' "$PASS" "$FAIL"
 # 既存の ops テストと同じく最後のコマンドの終了コードで返す（0=全件成功 / 1=失敗あり）
 [[ "$FAIL" == 0 ]]

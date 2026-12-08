@@ -184,6 +184,7 @@ describe('notify-mail.mjs（メール送信）', () => {
       socketTimeout: 20_000,
       tls: { minVersion: 'TLSv1.2' },
     });
+    expect(capture.options?.requireTLS).toBeUndefined();
     expect(capture.message?.from).toBe('mirai-sf@example.com');
     expect(capture.message?.to).toEqual([TO_A, TO_B]);
     expect(capture.message?.subject).toBe(`[mirai-sf] 失敗通知: ${UNIT}（exit-code）`);
@@ -225,6 +226,24 @@ describe('notify-mail.mjs（メール送信）', () => {
     expect(captured.message?.subject).toContain(`[mirai-sf] 失敗通知: ${UNIT}`);
     expect(captured.message?.text).toContain(`at: ${AT}`);
     expect(captured.message?.to).toEqual([TO_A, TO_B]);
+  });
+
+  it('STARTTLS: secure=false は requireTLS を既定で強制し、REQUIRE_TLS=0 で無効にできる', async () => {
+    const plain = await runScript(baseEnv({ MIRAI_SF_SMTP_PORT: '587', MIRAI_SF_SMTP_SECURE: 'false' }));
+    expect(plain.code, plain.out).toBe(EXIT_OK);
+    expect(plain.capture.options?.requireTLS).toBe(true);
+
+    const off = await runScript(
+      baseEnv({ MIRAI_SF_SMTP_PORT: '587', MIRAI_SF_SMTP_SECURE: 'false', MIRAI_SF_SMTP_REQUIRE_TLS: '0' }),
+    );
+    expect(off.code, off.out).toBe(EXIT_OK);
+    expect(off.capture.options?.requireTLS).toBe(false);
+
+    const invalid = await runScript(
+      baseEnv({ MIRAI_SF_SMTP_PORT: '587', MIRAI_SF_SMTP_SECURE: 'false', MIRAI_SF_SMTP_REQUIRE_TLS: 'yes' }),
+    );
+    expect(invalid.code).toBe(EXIT_USAGE);
+    expect(invalid.created).toBe(0);
   });
 
   it('送信失敗は終了コード 1。例外メッセージ（宛先・ユーザー）は出さない', async () => {
@@ -455,7 +474,7 @@ describe('純粋関数（設定の検証・件名本文）', () => {
     expect(parseSmtp({})).toEqual({ smtp: null });
     expect(parseSmtp({ MIRAI_SF_SMTP_HOST: '  ' })).toEqual({ smtp: null });
     expect(parseSmtp({ MIRAI_SF_SMTP_HOST: 'smtp.example.com' })).toEqual({
-      smtp: { host: 'smtp.example.com', port: 587, secure: false, user: null, pass: null },
+      smtp: { host: 'smtp.example.com', port: 587, secure: false, requireTls: true, user: null, pass: null },
     });
     expect(
       parseSmtp({
@@ -465,7 +484,7 @@ describe('純粋関数（設定の検証・件名本文）', () => {
         MIRAI_SF_SMTP_USER: 'u',
         MIRAI_SF_SMTP_PASS: 'p',
       }),
-    ).toEqual({ smtp: { host: 'smtp.example.com', port: 25, secure: true, user: 'u', pass: 'p' } });
+    ).toEqual({ smtp: { host: 'smtp.example.com', port: 25, secure: true, requireTls: true, user: 'u', pass: 'p' } });
   });
 
   it('buildMessage: 件名・本文は unit/result/at だけ（秘密を入れない）', () => {

@@ -170,6 +170,15 @@ function parseSecure(raw) {
   return { error: 'MIRAI_SF_SMTP_SECURE は true または false で指定してください（値は表示しません）' };
 }
 
+/** SMTP の STARTTLS 強制か（任意）。未設定は true（平文フォールバックを許さない）。 */
+function parseRequireTls(raw) {
+  if (raw === undefined || raw === '') return { requireTls: true };
+  const normalized = raw.toLowerCase();
+  if (normalized === '0' || normalized === 'false') return { requireTls: false };
+  if (normalized === '1' || normalized === 'true') return { requireTls: true };
+  return { error: 'MIRAI_SF_SMTP_REQUIRE_TLS は 1/0（true/false）で指定してください（値は表示しません）' };
+}
+
 /**
  * SMTP の設定を検証する。
  * 戻り値: { smtp: null }（HOST 未設定 = 設定なし）/ { smtp } / { error }。
@@ -186,6 +195,8 @@ export function parseSmtp(env) {
   if (port.error) return { error: port.error };
   const secure = parseSecure(env.MIRAI_SF_SMTP_SECURE);
   if (secure.error) return { error: secure.error };
+  const requireTls = parseRequireTls(env.MIRAI_SF_SMTP_REQUIRE_TLS);
+  if (requireTls.error) return { error: requireTls.error };
 
   const user = typeof env.MIRAI_SF_SMTP_USER === 'string' && env.MIRAI_SF_SMTP_USER !== '' ? env.MIRAI_SF_SMTP_USER : null;
   const pass = typeof env.MIRAI_SF_SMTP_PASS === 'string' && env.MIRAI_SF_SMTP_PASS !== '' ? env.MIRAI_SF_SMTP_PASS : null;
@@ -198,7 +209,7 @@ export function parseSmtp(env) {
   if (user !== null && CONTROL_PATTERN.test(user)) {
     return { error: 'MIRAI_SF_SMTP_USER に制御文字があります（値は表示しません）' };
   }
-  return { smtp: { host, port: port.port, secure: secure.secure, user, pass } };
+  return { smtp: { host, port: port.port, secure: secure.secure, requireTls: requireTls.requireTls, user, pass } };
 }
 
 /** nodemailer に渡すトランスポート設定（テストは createTransport の引数として検証する）。 */
@@ -207,6 +218,9 @@ function transportOptions(smtp) {
     host: smtp.host,
     port: smtp.port,
     secure: smtp.secure,
+    // 587 の STARTTLS を強制する（サーバが STARTTLS を広告しない場合に平文へ落とさない）。
+    // 465 の implicit TLS（secure=true）では requireTLS は不要。
+    ...(smtp.secure ? {} : { requireTLS: smtp.requireTls }),
     ...(smtp.user !== null ? { auth: { user: smtp.user, pass: smtp.pass } } : {}),
     // 本文が timeout 30 で打ち切るため、その内側で終わるようにする。
     connectionTimeout: 10_000,
