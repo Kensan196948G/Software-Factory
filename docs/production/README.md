@@ -87,3 +87,4 @@
 - [77-batch5-ops-20261208.md](77-batch5-ops-20261208.md) — バッチ5 運用整備（RTO 訓練の週次 timer・public-endpoint の実削除確認・runbook 更新）2026-12-08
 - [78-docs-consistency-20261208.md](78-docs-consistency-20261208.md) — ドキュメント整合の監査（2026-12-08）
 - [79-batch5-result-20261208.md](79-batch5-result-20261208.md) — バッチ5 実施記録（2026-12-08 / RTO週次化・索引生成・通知雛形・24h集計・文書整合）
+- [80-batch6-ops-20261209.md](80-batch6-ops-20261209.md) — バッチ6 運用整備（Staging tunnel の OnFailure 追加・通知対象の総当たり比較）2026-12-09
