@@ -382,9 +382,13 @@ NODE_PATH=<repo>/node_modules node ~/.local/share/mirai-sf/ops/provision-roles.c
 | `mirai-sf-autofollow.timer`                                      | 10 分                   | Staging の origin/main 追従（ゲート後）                                   |
 | `mirai-sf-public-endpoint.timer`                                 | 毎日 06:45              | 外部外形監視（公開 URL の 302/Access・ローカル healthz・トンネル。§13-1） |
 | `mirai-sf-prod-rto-drill.timer`                                  | 毎週 日曜 05:30         | 本番の RTO 訓練（復元・検証・切替判断の計測。§14-1）                      |
+| `mirai-sf-audit-archive.timer`                                   | 毎日 03:40              | 監査ログの日次アーカイブ（Staging。§15-1）                                |
+| `mirai-sf-prod-audit-archive.timer`                              | 毎日 03:50              | 監査ログの日次アーカイブ（本番。§15-1）                                   |
+| `mirai-sf-slo-monthly.timer`                                     | 毎月 1 日 08:00         | SLO の月次評価（前月。§15-3）                                             |
 
 - `health-snapshot` / `alerts-digest` / `slo-report` / `prod-reminders` / `autofollow` の 5 行は 2026-12-08 にこの表へ追記した（`mirai-sf-autofollow.timer` は既存の運用、`mirai-sf-slo-report.timer` は同日追加）。時刻と記録の詳細は §12-1、可用性レポートは §12-3。`mirai-sf-public-endpoint.timer` はバッチ3（同日）に追加した（§13-1）。
 - `mirai-sf-prod-rto-drill.timer` はバッチ5（同日）に追加した（§14-1）。
+- `mirai-sf-audit-archive.timer`・`mirai-sf-prod-audit-archive.timer`・`mirai-sf-slo-monthly.timer` は 2026-12-09（バッチ7）に追加した（§15）。
 - いずれも `Persistent=true` のため、**長期間止めた後に有効化すると即時実行される**。有効化前に負荷と時間帯を確認する。
 - 有効・次回時刻は `systemctl --user list-timers --all` で見る（unit の配備・有効化は Lead が行う）。
 
@@ -664,3 +668,80 @@ node scripts/ops/public-endpoint-check.mjs --keep-months 24 --dry-run   # 削除
 - 秘密・個人情報は出さない（unit 名・件数・成功率・時刻・経過分のみ。URL・メール・パスは出さない）。
 - 見る: 標準出力の各環境の「可用性24h」「バックアップ」行、または `--json` の `availability24h`・`backups`。
   日次 unit の結果は journal（`journalctl --user -u mirai-sf-alerts-digest`）で確認する。
+
+## 15. 2026-12-09 時点の運用（バッチ7）
+
+バッチ7で追加した監査ログの日次アーカイブ、受入の待機フラグ、SLO の月次評価をまとめる。
+§11-4・§14 への追記であり、既存の手順を置き換えるものではない。
+
+### 15-1. 監査ログの日次アーカイブ（03:40 / 03:50）
+
+- `mirai-sf-audit-archive.timer`（毎日 03:40 JST）と `mirai-sf-prod-audit-archive.timer`（毎日 03:50 JST）が、
+  それぞれ `mirai-sf-audit-archive.service` / `mirai-sf-prod-audit-archive.service` を実行する（oneshot。
+  有効化は Lead）。`WorkingDirectory` は常設のチェックアウト（`%h/Projects/Software-Factory-Project`）。
+- 実行内容は `scripts/audit-archive.ts`（`scripts/ops/audit-archive-run.sh` 経由）。**audit_log は追記のみで
+  DB の行は消さない**。前回までに出した最大 id（アーカイブ先の `state.json` の `lastId`）以降の**差分だけ**を
+  `audit-YYYY-MM-DD.jsonl.gz`（**UTC の日付**。同日の再実行は追記）として `AUDIT_ARCHIVE_DIR` へ出す。
+  365 日（`AUDIT_RETENTION_DAYS`、既定）より古いアーカイブだけを消す。実行の前後でハッシュ連鎖を検証し、
+  壊れていれば exit 2。出力は JSON 1 行（`ok`・`archived`・`lastId`・`dir`・`removedOldArchives`・
+  `retentionDays`・`checked`）。
+- 出力先: `AUDIT_ARCHIVE_DIR`。未設定なら `~/.local/state/mirai-sf/audit`（本番 unit は
+  `~/.local/state/mirai-sf-prod/audit` を指定）。**設定ファイル（`preview.conf` / `prod.conf`）に
+  `AUDIT_ARCHIVE_DIR` がある場合はそちらが優先される**（`with-env.mjs` の仕様）。2026-12-09 の実測では
+  Staging は設定ファイルの値により `~/.local/state/mirai-sf/audit-staging` へ出力された
+  （`archived=526`・`lastId=526`・`checked=526`・`ok=true`。詳細は `84`）。
+- 失敗した unit は `OnFailure` で `alerts.jsonl` に残る（§10）。設定ファイル・`node_modules/.bin/tsx`・
+  `node` が無い場合、またはリポジトリ root 以外で実行した場合は exit 2（ラッパーが標準エラーへ理由を出す。
+  設定値・接続文字列・秘密は出さない）。
+- 手動で同じことをする（リポジトリ root）:
+
+```bash
+cd /mnt/storage/Software-Factory/Software-Factory
+bash scripts/ops/audit-archive-run.sh        # Staging（既定は preview.conf。出力先は設定/既定に従う）
+MIRAI_SF_ENV_FILE="$HOME/.config/mirai-sf/prod.conf" bash scripts/ops/audit-archive-run.sh   # 本番
+```
+
+### 15-2. 受入の `--wait-healthcheck`
+
+- `scripts/ops/prod-acceptance.ts`（`pnpm ops:prod:acceptance <sha>`）に `--wait-healthcheck 秒` を追加した
+  （バッチ7、dev 担当。既存の位置引数・他のフラグは変えない）。
+- 待つ対象は `--state-dir` の `healthcheck.json` の **`healthCommit` が対象 SHA と一致する**こと。
+  **15 秒間隔**で待つ（既定は 0＝待たない）。`/healthz` の応答ではなく state ファイルの commit を見る。
+- 上限は指定秒（例 360 秒＝6 分。healthcheck は 5 分間隔）。**タイムアウトしても評価は続行**し、
+  `healthcheck: healthCommit が対象 SHA と一致` の項目が FAIL になる（FAIL を隠さない）。合否の基準自体は
+  変えない。
+- 使いどころ: デプロイ直後（healthcheck の次回実行まで最大 5 分）に受入を実行するとき。
+
+```bash
+cd /mnt/storage/Software-Factory/Software-Factory
+pnpm ops:prod:acceptance <sha> --wait-healthcheck 360
+```
+
+- 実装は dev 担当の変更で、2026-12-09 時点の本 worktree には未収載（確定仕様に基づく記載。`84`）。
+
+### 15-3. SLO の月次評価（毎月 1 日 08:00）
+
+- `mirai-sf-slo-monthly.timer` が `mirai-sf-slo-monthly.service` を**毎月 1 日 08:00 JST** に実行する
+  （oneshot。有効化は Lead）。`WorkingDirectory` は常設のチェックアウト。
+  `ExecStart=/usr/bin/env node scripts/ops/slo-monthly.mjs --write`。**DB は使わない**（state ファイルの
+  読み取りのみ）。
+- 実行方法: `node scripts/ops/slo-monthly.mjs [--month YYYY-MM] [--json] [--write]`。
+  `--month` で対象月を指定でき、既定は**前月（JST の暦月）**。`pnpm` の script 名 `ops:slo-monthly` は
+  Lead が `package.json` に追加予定。
+- 出力: 既定はテキスト要約、`--json` は JSON、`--write` で
+  `~/.local/state/mirai-sf/slo/monthly-YYYY-MM.json`（0600・ディレクトリ 0700）へ書く。
+- 評価内容: 前月の本番・Staging の可用性（成功率・サンプル数・連続失敗の最大・対象日数）。30 日分未満は
+  `insufficient`（exit 0）。揃っていれば目標 **99.5%** と比較して `pass` / `fail`（fail は exit 1）。
+- 既存の `health-snapshot.mjs --report --judge`（バッチ6）は「直近 N 日（既定 30 日）の観測が 30 日分
+  揃った環境だけ」99.5% と比較する。本節の月次評価は**暦月（前月）で括る**別のコマンド（バッチ7）。
+- 秘密・個人情報は出さない（件数・成功率・時刻だけ）。失敗した unit は `OnFailure` で `alerts.jsonl` に
+  残る（§10）。
+- 実装は dev 担当の変更で、2026-12-09 時点の本 worktree には未収載（確定仕様に基づく記載。timer は
+  バッチ7で追加した。`84`）。
+
+```bash
+cd /mnt/storage/Software-Factory/Software-Factory
+node scripts/ops/slo-monthly.mjs --json              # 前月を評価（JSON）
+node scripts/ops/slo-monthly.mjs --month 2026-11      # 対象月を指定
+node scripts/ops/slo-monthly.mjs --write              # 前月を評価して monthly-YYYY-MM.json へ保存
+```
