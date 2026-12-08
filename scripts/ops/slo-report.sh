@@ -99,7 +99,7 @@ done
 #   比較: JST の日付。$2 日より古い（削除基準日より前の）ものを消す。$2=0 は無効。
 #   戻り値: 0=削除できた（0 件を含む）/ 1=基準日を計算できない・削除に失敗した
 prune_old_reports() {
-  local dir="$1" keep="$2" cutoff="" path name date_text deleted=0 failed=0
+  local dir="$1" keep="$2" cutoff="" path name date_text deleted=0 failed=0 list_file=""
   if ((keep == 0)); then
     log "保持期間: 無効（--keep-days 0）。古いレポートは削除しません"
     return 0
@@ -108,6 +108,16 @@ prune_old_reports() {
     log "保持期間: 基準日を計算できないため削除しません（keep-days=${keep}）"
     return 1
   }
+  # find の失敗を握りつぶさない（列挙できなかった場合は削除しない）。
+  list_file="$(mktemp)" || {
+    log "保持期間: 一時ファイルを作れないため削除しません（keep-days=${keep}）"
+    return 1
+  }
+  if ! find "$dir" -mindepth 1 -maxdepth 1 -type f -name 'availability-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].json' -print0 >"$list_file" 2>/dev/null; then
+    log "保持期間: 対象ファイルの列挙に失敗したため削除しません（keep-days=${keep}）"
+    rm -f -- "$list_file"
+    return 1
+  fi
   while IFS= read -r -d '' path; do
     name="${path##*/}"
     [[ "$name" =~ ^availability-([0-9]{4}-[0-9]{2}-[0-9]{2})\.json$ ]] || continue
@@ -123,7 +133,8 @@ prune_old_reports() {
     else
       failed=$((failed + 1))
     fi
-  done < <(find "$dir" -mindepth 1 -maxdepth 1 -type f -name 'availability-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].json' -print0 2>/dev/null)
+  done < "$list_file"
+  rm -f -- "$list_file"
   log "古いレポートを削除しました: ${deleted} 件（keep-days=${keep}、基準日 ${cutoff} より前。対象は availability-YYYY-MM-DD.json の通常ファイルのみ）"
   if ((failed > 0)); then
     log "古いレポートの削除に失敗: ${failed} 件（権限等。ファイルは残っています）"

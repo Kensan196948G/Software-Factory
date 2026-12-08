@@ -59,6 +59,7 @@
 | 2          | 引数・設定が不正（送信しない。SMTP 未設定・nodemailer 未解決もここ） | **exit 4（unit は failed）**                     |
 
 - `MIRAI_SF_SMTP_HOST` 未設定は「設定なし」として **送信せず exit 2**（`jsonTransport` 相当の「送らない」経路。
+- `MIRAI_SF_SMTP_REQUIRE_TLS`（既定 `1`）: `secure=false`（587 等）では **STARTTLS を強制**し、サーバが STARTTLS を広告しない場合に平文へフォールバックさせない。`0` で無効化できるが、その場合は SMTP サーバ側の要件（STARTTLS 必須・認証の保護）を確認する。**実接続での TLS/認証は未検証**（§9）。
   実メールは送らない）。
 - 引数（unit/result/at）は本文と同じ形式を要求する（改行・シェル記号・実在しない日付を拒否）。
 - SMTP が設定されていても、宛先が無い・不正なら送信前に exit 2。
