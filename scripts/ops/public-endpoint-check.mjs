@@ -19,6 +19,10 @@
  *   - シンボリックリンクは追跡しない（記録先・親ディレクトリとも）
  *   - 追記する前にすべての値を検証する（改行・制御文字・URL のクエリ・メールアドレスを入れない）
  *   - 1 行 4 KiB を超える記録は書かない
+ *   - 保持期間（B4-5）: 既定 24 か月より古い `YYYY-MM.jsonl` を削除する（--keep-months N、0 で無効。
+ *     対象は記録ディレクトリ直下の通常ファイルだけ。シンボリックリンク・別名・サブディレクトリは対象外）。
+ *     削除は追記の前に行い、当日の月（新しいファイル）は対象にならない。削除に失敗しても記録は行い、
+ *     終了コードは 1 にする。
  *
  * 何をしないか:
  *   - 公開 URL の本文・Access のログイン画面・Cookie は読まない。秘密・トークンは扱わない。
@@ -29,6 +33,8 @@
  *   node scripts/ops/public-endpoint-check.mjs                 # 確認して 1 行追記
  *   node scripts/ops/public-endpoint-check.mjs --json
  *   node scripts/ops/public-endpoint-check.mjs --dry-run       # 確認するが追記しない
+ *   node scripts/ops/public-endpoint-check.mjs --keep-months 12 # 記録の保持期間を 12 か月に変える
+ *   node scripts/ops/public-endpoint-check.mjs --keep-months 0  # 古い記録を削除しない
  *   node scripts/ops/public-endpoint-check.mjs --public-url staging=https://… --health-url staging=http://…
  *
  * 環境変数:
@@ -36,11 +42,11 @@
  *   MIRAI_SF_PUBLIC_ENDPOINT_TIMEOUT_MS 1 リクエストのタイムアウト（既定 8000、100〜30000）
  *
  * 終了コード:
- *   0=すべて期待どおりで記録できた / 1=確認の失敗・記録の失敗（ネットワークエラーも隠さない）/ 2=引数不正
- *   （--dry-run は 0/1 のみ。記録しないことは失敗にしない）
+ *   0=すべて期待どおりで記録できた / 1=確認の失敗・記録の失敗・保持期間の削除失敗（ネットワークエラーも隠さない）
+ *   / 2=引数不正（--dry-run は 0/1 のみ。記録しないことは失敗にしない）
  */
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, chmodSync, lstatSync, mkdirSync } from 'node:fs';
+import { appendFileSync, chmodSync, lstatSync, mkdirSync, readdirSync, unlinkSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { iso, nonNegativeInt, parseStrictIso, safeToken } from './lib/observe/common.mjs';
@@ -61,6 +67,11 @@ const ERROR_PATTERN = /^[A-Za-z0-9_-]{1,40}$/;
 const ACCESS_HOST_SUFFIX = '.cloudflareaccess.com';
 const RECORD_VERSION = 1;
 const TOOL = 'public-endpoint-check';
+/** 月次記録のファイル名（これに一致する通常ファイルだけを保持期間の対象にする）。 */
+const RECORD_FILE_PATTERN = /^([0-9]{4})-([0-9]{2})\.jsonl$/;
+/** 月次記録の保持期間（月）。既定 24（2 年）。0 で無効。 */
+const DEFAULT_KEEP_MONTHS = 24;
+const MAX_KEEP_MONTHS = 1200;
 
 /** 監視対象。host は記録・表示にだけ使い、URL のパス・クエリは出さない。 */
 const ENVIRONMENTS = [
@@ -79,14 +90,18 @@ const ENVIRONMENTS = [
 ];
 
 const USAGE = `使い方:
-  node scripts/ops/public-endpoint-check.mjs [--json] [--dry-run] [--public-url [ENV=]URL]... [--health-url [ENV=]URL]...
-  --json         JSON だけを stdout へ出す
-  --dry-run      確認はするが記録しない
-  --public-url   公開 URL を差し替える（繰り返し可。ENV= で staging / production を指定）
-  --health-url   ローカル /healthz を差し替える（繰り返し可。ENV= で指定）
-  --help         この使い方を表示する
+  node scripts/ops/public-endpoint-check.mjs [--json] [--dry-run] [--keep-months N]
+                                            [--public-url [ENV=]URL]... [--health-url [ENV=]URL]...
+  --json          JSON だけを stdout へ出す
+  --dry-run       確認はするが記録しない（保持期間の削除もしない。削除対象の件数だけ出す）
+  --keep-months N 保存済みの記録（YYYY-MM.jsonl）の保持期間（月）。既定 ${DEFAULT_KEEP_MONTHS}、0 で無効
+                  （削除しない）。対象は記録ディレクトリ直下の通常ファイルだけで、
+                  シンボリックリンク・別名・サブディレクトリは削除しない
+  --public-url    公開 URL を差し替える（繰り返し可。ENV= で staging / production を指定）
+  --health-url    ローカル /healthz を差し替える（繰り返し可。ENV= で指定）
+  --help          この使い方を表示する
 記録: ~/.local/state/mirai-sf/public-endpoint/YYYY-MM.jsonl（0600。ディレクトリ 0700）
-終了コード: 0=すべて期待どおり / 1=確認の失敗・記録の失敗 / 2=引数不正`;
+終了コード: 0=すべて期待どおり / 1=確認の失敗・記録の失敗・保持期間の削除失敗 / 2=引数不正`;
 
 /** URL を検証し、表示・記録用に資格情報・クエリ・ハッシュを落とした形にする。不正なら null。 */
 function sanitizeUrl(value) {
@@ -200,7 +215,7 @@ function readTimeout() {
 }
 
 function parseArgs(argv) {
-  const options = { json: false, dryRun: false, publicSpecs: [], healthSpecs: [] };
+  const options = { json: false, dryRun: false, keepMonths: DEFAULT_KEEP_MONTHS, publicSpecs: [], healthSpecs: [] };
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (arg === '--json') {
@@ -212,6 +227,16 @@ function parseArgs(argv) {
       continue;
     }
     if (arg === '--help' || arg === '-h') return { help: true };
+    if (arg === '--keep-months') {
+      const value = argv[index + 1];
+      if (value === undefined || value.startsWith('--')) return { error: '--keep-months に値がありません' };
+      index += 1;
+      if (!/^[0-9]{1,4}$/.test(value) || Number(value) > MAX_KEEP_MONTHS) {
+        return { error: `--keep-months は 0〜${MAX_KEEP_MONTHS} の整数で指定してください（値は出しません）` };
+      }
+      options.keepMonths = Number(value);
+      continue;
+    }
     if (arg === '--public-url' || arg === '--health-url') {
       const value = argv[index + 1];
       if (value === undefined || value.startsWith('--')) return { error: `${arg} に値がありません` };
@@ -521,6 +546,122 @@ function stateTarget(nowMs) {
   return { dir, month, file: join(dir, `${month}.jsonl`) };
 }
 
+/** 当月（JST）を月番号（年 * 12 + 月 - 1）で返す。 */
+function jstMonthIndex(nowMs) {
+  const date = new Date(nowMs + 9 * 60 * 60 * 1000);
+  return date.getUTCFullYear() * 12 + date.getUTCMonth();
+}
+
+/** 月番号を YYYY-MM にする。 */
+function monthLabel(index) {
+  return `${String(Math.floor(index / 12)).padStart(4, '0')}-${String((index % 12) + 1).padStart(2, '0')}`;
+}
+
+/**
+ * 保持期間（B4-5）を超えた月次記録を削除する。値の検証と削除だけを行い、記録の追記はしない。
+ *   対象: dir 直下の YYYY-MM.jsonl に一致する**通常ファイル**だけ。
+ *   除外: シンボリックリンク（リンク先を消さない）・別名のファイル・サブディレクトリ・月として不正な名前。
+ *   境界: 「keepMonths か月前」ちょうどの月は残し、それより古い月を消す。
+ *   dryRun: 削除せず、対象件数（wouldDelete）だけを数える。
+ *   戻り値の error: null=正常 / 'state-dir-unreadable' / 'state-dir-not-directory' / 'delete-failed'
+ */
+function pruneOldRecords(dir, keepMonths, nowMs, dryRun) {
+  const result = {
+    enabled: keepMonths > 0,
+    keepMonths,
+    cutoffMonth: null,
+    deleted: 0,
+    wouldDelete: 0,
+    failed: 0,
+    error: null,
+  };
+  if (keepMonths === 0) return result;
+  const cutoff = jstMonthIndex(nowMs) - keepMonths;
+  // 基準月が 1970 年より前になる極端な指定では、比較できる月が無いので何も消さない
+  if (cutoff < 0) return result;
+  result.cutoffMonth = monthLabel(cutoff);
+
+  let dirStat;
+  try {
+    dirStat = lstatSync(dir);
+  } catch (error) {
+    // まだ記録ディレクトリが無い（初回）だけは正常。それ以外は削除できない状態として扱う
+    if (error && error.code === 'ENOENT') return result;
+    result.error = 'state-dir-unreadable';
+    return result;
+  }
+  if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
+    // リンク先をたどって削除しない（追記側でも書かない）
+    result.error = 'state-dir-not-directory';
+    return result;
+  }
+
+  let names;
+  try {
+    names = readdirSync(dir);
+  } catch {
+    result.error = 'state-dir-unreadable';
+    return result;
+  }
+  for (const name of names) {
+    const matched = RECORD_FILE_PATTERN.exec(name);
+    if (matched === null) continue;
+    const year = Number(matched[1]);
+    const month = Number(matched[2]);
+    // 月として不正な名前（2020-13 など）は「月次記録」ではないので消さない
+    if (year < 1970 || month < 1 || month > 12) continue;
+    // keepMonths か月前ちょうどは残す（それより古い月だけ削除する）
+    if (year * 12 + (month - 1) >= cutoff) continue;
+    const file = join(dir, name);
+    let fileStat;
+    try {
+      fileStat = lstatSync(file);
+    } catch (error) {
+      if (error && error.code === 'ENOENT') continue;
+      result.failed += 1;
+      continue;
+    }
+    if (fileStat.isSymbolicLink() || !fileStat.isFile()) continue;
+    if (dryRun) {
+      result.wouldDelete += 1;
+      continue;
+    }
+    try {
+      unlinkSync(file);
+      result.deleted += 1;
+    } catch {
+      result.failed += 1;
+    }
+  }
+  if (result.failed > 0) result.error = 'delete-failed';
+  return result;
+}
+
+/** 保持期間の結果を 1 行で表示する（削除した件数・基準月だけ。ファイル名の一覧は出さない）。 */
+function printRetention(retention, dryRun) {
+  if (!retention.enabled) {
+    console.log('保持期間    : 無効（--keep-months 0）。古い記録は削除しません');
+    return;
+  }
+  if (retention.error === 'state-dir-not-directory') {
+    console.log('保持期間    : 削除しません（記録ディレクトリが通常のディレクトリではありません）');
+    return;
+  }
+  if (retention.error === 'state-dir-unreadable') {
+    console.log('保持期間    : 削除できません（記録ディレクトリを読めません）');
+    return;
+  }
+  const base = `keep-months=${retention.keepMonths}、基準月 ${show(retention.cutoffMonth)} より前`;
+  if (dryRun) {
+    console.log(`保持期間    : 削除対象 ${retention.wouldDelete} 件（${base}。--dry-run のため削除しない）`);
+    return;
+  }
+  console.log(`保持期間    : 古い記録を削除 ${retention.deleted} 件（${base}。対象は YYYY-MM.jsonl の通常ファイルのみ）`);
+  if (retention.failed > 0) {
+    console.log(`保持期間の失敗: 削除に失敗 ${retention.failed} 件（権限等。ファイルは残っています）`);
+  }
+}
+
 /** ~ 表記にする（ホーム配下だけ。パスは固定の運用パスなので秘密ではない）。 */
 function displayPath(path) {
   const home = homedir();
@@ -622,6 +763,9 @@ async function main() {
   }
 
   const target = stateTarget(now);
+  // 保持期間は追記の前に適用する（当日の月は必ず基準月より新しいので、これから書くファイルは対象にならない）。
+  // 削除に失敗しても記録は行い、終了コードで知らせる（失敗を隠さない）。
+  const retention = pruneOldRecords(target.dir, options.keepMonths, now, options.dryRun);
   let recorded = false;
   let writeError = null;
   if (options.dryRun) {
@@ -641,6 +785,7 @@ async function main() {
     recorded,
     file: options.dryRun ? '（--dry-run のため書き込みません）' : recorded ? displayPath(target.file) : null,
     writeError,
+    retention,
     note: '公開 URL はリダイレクトを追わず、location のホストだけを記録する（クエリ・パス・本文は記録しない）。目標の合否判定はしない',
   };
 
@@ -662,13 +807,15 @@ async function main() {
       `記録        : ${recorded ? `${displayPath(target.file)}（0600）` : options.dryRun ? '--dry-run のため書き込みません' : '（記録できませんでした）'}`,
     );
     if (writeError !== null) console.log(`記録の失敗  : ${writeError}`);
+    printRetention(retention, options.dryRun);
     console.log(
-      `判定        : ${payload.ok ? 'OK（3 系統すべて期待どおり）' : 'NG（失敗した確認があります。上の error を確認）'}`,
+      `判定        : ${payload.ok && retention.error === null ? 'OK（3 系統すべて期待どおり）' : 'NG（失敗した確認があります。上の error を確認）'}`,
     );
     console.log(`\n注記: ${payload.note}`);
   }
 
-  return payload.ok && (options.dryRun || recorded) ? 0 : 1;
+  // 保持期間の削除失敗も exit 1（確認・記録が成功していても、古い記録が残っている状態を成功にしない）
+  return payload.ok && (options.dryRun || recorded) && retention.error === null ? 0 : 1;
 }
 
 process.exitCode = await main();

@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import {
   chmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -76,8 +77,28 @@ function args(overrides: { pub?: string; health?: string } = {}): string[] {
   ];
 }
 
+/** `--json` を外した（ログを確認するための）引数。 */
+function textArgs(): string[] {
+  return args().filter((arg) => arg !== '--json');
+}
+
 function stateDir() {
   return join(home, '.local/state/mirai-sf/public-endpoint');
+}
+
+/** JST の月（YYYY-MM）。offsetMonths=-1 で前月。 */
+function jstMonth(offsetMonths: number) {
+  const now = new Date(Date.now() + 9 * 60 * 60 * 1000);
+  const index = now.getUTCFullYear() * 12 + now.getUTCMonth() + offsetMonths;
+  const year = Math.floor(index / 12);
+  const month = (index % 12) + 1;
+  return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}`;
+}
+
+/** 記録ディレクトリを作り、指定した月の記録ファイル（0600）を置く。 */
+function writeMonthFiles(names: string[]) {
+  mkdirSync(stateDir(), { recursive: true, mode: 0o700 });
+  for (const name of names) writeFileSync(join(stateDir(), name), '{"dummy":true}\n', { mode: 0o600 });
 }
 
 /** 追記された 1 行を読む（無ければ null）。 */
@@ -386,6 +407,122 @@ describe('public-endpoint-check.mjs', () => {
     expect(existsSync(join(outside, new Date(Date.now() + 9 * 60 * 60 * 1000).toISOString().slice(0, 7) + '.jsonl'))).toBe(false);
   });
 
+  it('既定 24 か月より古い YYYY-MM.jsonl だけを削除する（境界・対象外・シンボリックリンクは残す）', async () => {
+    const old = jstMonth(-25);
+    const older = jstMonth(-30);
+    const boundary = jstMonth(-24);
+    const previous = jstMonth(-1);
+    const current = jstMonth(0);
+    writeMonthFiles([
+      `${old}.jsonl`,
+      `${older}.jsonl`,
+      `${boundary}.jsonl`,
+      `${previous}.jsonl`,
+      // 対象外（このパターンに一致しないもの）
+      `${old}.jsonl.bak`,
+      `x${old}.jsonl`,
+      `${old.slice(0, 4)}-1.jsonl`,
+      `${old.slice(0, 4)}-13.jsonl`,
+    ]);
+    mkdirSync(join(stateDir(), `${jstMonth(-26)}.jsonl`), { recursive: true, mode: 0o700 });
+    const outside = join(home, 'outside');
+    mkdirSync(outside, { recursive: true, mode: 0o700 });
+    writeFileSync(join(outside, 'target.json'), 'keep me\n');
+    symlinkSync(join(outside, 'target.json'), join(stateDir(), `${jstMonth(-27)}.jsonl`));
+
+    const { code, json, out } = await run([...args(), '--keep-months', '24']);
+    expect(code, out).toBe(0);
+    expect(json.recorded).toBe(true);
+    expect(json.retention).toMatchObject({
+      enabled: true,
+      keepMonths: 24,
+      cutoffMonth: boundary,
+      deleted: 2,
+      wouldDelete: 0,
+      failed: 0,
+      error: null,
+    });
+    expect(existsSync(join(stateDir(), `${old}.jsonl`))).toBe(false);
+    expect(existsSync(join(stateDir(), `${older}.jsonl`))).toBe(false);
+    expect(existsSync(join(stateDir(), `${boundary}.jsonl`))).toBe(true);
+    expect(existsSync(join(stateDir(), `${previous}.jsonl`))).toBe(true);
+    expect(existsSync(join(stateDir(), `${current}.jsonl`))).toBe(true);
+    expect(existsSync(join(stateDir(), `${old}.jsonl.bak`))).toBe(true);
+    expect(existsSync(join(stateDir(), `x${old}.jsonl`))).toBe(true);
+    expect(existsSync(join(stateDir(), `${old.slice(0, 4)}-1.jsonl`))).toBe(true);
+    expect(existsSync(join(stateDir(), `${old.slice(0, 4)}-13.jsonl`))).toBe(true);
+    expect(statSync(join(stateDir(), `${jstMonth(-26)}.jsonl`)).isDirectory()).toBe(true);
+    expect(lstatSync(join(stateDir(), `${jstMonth(-27)}.jsonl`)).isSymbolicLink()).toBe(true);
+    expect(existsSync(join(outside, 'target.json'))).toBe(true);
+    // 追記された記録の形は変えない（保持期間の情報は stdout の JSON とログだけ）
+    expect(Object.keys(readRecord()?.first ?? {})).toEqual(['at', 'version', 'tool', 'public', 'local', 'tunnels', 'ok']);
+  });
+
+  it('--keep-months 1 の境界（2 か月前は削除・1 か月前は残す）', async () => {
+    writeMonthFiles([`${jstMonth(-2)}.jsonl`, `${jstMonth(-1)}.jsonl`, `${jstMonth(0)}.jsonl`]);
+    const { code, json, out } = await run([...args(), '--keep-months', '1']);
+    expect(code, out).toBe(0);
+    expect(json.retention).toMatchObject({ keepMonths: 1, cutoffMonth: jstMonth(-1), deleted: 1, error: null });
+    expect(existsSync(join(stateDir(), `${jstMonth(-2)}.jsonl`))).toBe(false);
+    expect(existsSync(join(stateDir(), `${jstMonth(-1)}.jsonl`))).toBe(true);
+    expect(existsSync(join(stateDir(), `${jstMonth(0)}.jsonl`))).toBe(true);
+  });
+
+  it('--keep-months 0 は無効（古い記録を削除しない）', async () => {
+    writeMonthFiles([`${jstMonth(-120)}.jsonl`]);
+    const { code, json, out } = await run([...args(), '--keep-months', '0']);
+    expect(code, out).toBe(0);
+    expect(json.retention).toMatchObject({ enabled: false, keepMonths: 0, deleted: 0, wouldDelete: 0, error: null });
+    expect(existsSync(join(stateDir(), `${jstMonth(-120)}.jsonl`))).toBe(true);
+  });
+
+  it('--dry-run は削除せず、削除対象の件数だけを出す', async () => {
+    writeMonthFiles([`${jstMonth(-25)}.jsonl`, `${jstMonth(-40)}.jsonl`]);
+    const { code, json, out } = await run([...args(), '--dry-run', '--keep-months', '24']);
+    expect(code, out).toBe(0);
+    expect(json).toMatchObject({ dryRun: true, recorded: false });
+    expect(json.retention).toMatchObject({ deleted: 0, wouldDelete: 2, failed: 0, error: null });
+    expect(existsSync(join(stateDir(), `${jstMonth(-25)}.jsonl`))).toBe(true);
+    expect(existsSync(join(stateDir(), `${jstMonth(-40)}.jsonl`))).toBe(true);
+  });
+
+  it('保持期間のログ（無効・削除件数・dry-run の対象件数）を出す', async () => {
+    const disabled = await run([...textArgs(), '--keep-months', '0']);
+    expect(disabled.code, disabled.out).toBe(0);
+    expect(disabled.out).toContain('保持期間    : 無効（--keep-months 0）');
+
+    writeMonthFiles([`${jstMonth(-25)}.jsonl`]);
+    const removed = await run([...textArgs(), '--keep-months', '24']);
+    expect(removed.code, removed.out).toBe(0);
+    expect(removed.out).toContain('古い記録を削除 1 件');
+    expect(removed.out).toContain(`基準月 ${jstMonth(-24)} より前`);
+    expect(existsSync(join(stateDir(), `${jstMonth(-25)}.jsonl`))).toBe(false);
+
+    writeMonthFiles([`${jstMonth(-40)}.jsonl`]);
+    const dry = await run([...textArgs(), '--dry-run', '--keep-months', '24']);
+    expect(dry.code, dry.out).toBe(0);
+    expect(dry.out).toContain('保持期間    : 削除対象 1 件');
+    expect(dry.out).toContain('--dry-run のため削除しない');
+    expect(existsSync(join(stateDir(), `${jstMonth(-40)}.jsonl`))).toBe(true);
+  });
+
+  it('削除に失敗したら exit 1（記録は行い、失敗を隠さない）', async () => {
+    const old = `${jstMonth(-25)}.jsonl`;
+    writeMonthFiles([old]);
+    // ディレクトリを書き込み不可にすると、追記（既存/新規ファイルへの書込み）はできるが unlink は失敗する
+    chmodSync(stateDir(), 0o500);
+    const { code, json, out } = await run([...args(), '--keep-months', '24']);
+    expect(code, out).toBe(1);
+    expect(json.recorded).toBe(true);
+    expect(json.retention).toMatchObject({ deleted: 0, failed: 1, error: 'delete-failed' });
+    expect(existsSync(join(stateDir(), old))).toBe(true);
+    // 追記は成立している（記録ファイルが 0600 で作られ、ディレクトリは 0700 に戻る）
+    const currentFile = join(stateDir(), `${jstMonth(0)}.jsonl`);
+    expect(existsSync(currentFile)).toBe(true);
+    expect(statSync(currentFile).mode & 0o777).toBe(0o600);
+    expect(statSync(stateDir()).mode & 0o777).toBe(0o700);
+  });
+
   it('引数不正は exit 2（値は出さない）', async () => {
     const cases: string[][] = [
       ['--unknown-option'],
@@ -394,6 +531,9 @@ describe('public-endpoint-check.mjs', () => {
       ['--health-url', 'staging=http://127.0.0.1/healthz?token=SHOULD_NOT_APPEAR'],
       ['--public-url', 'staging=http://127.0.0.1/a', '--public-url', 'staging=http://127.0.0.1/b'],
       ['--public-url', 'dev=http://127.0.0.1/a'],
+      ['--keep-months', 'abc'],
+      ['--keep-months', '99999'],
+      ['--keep-months'],
       ['--health-url'],
       ['--json', '--public-url', 'staging=http://127.0.0.1/a', '--public-url', 'b', '--public-url', 'c'],
     ];
@@ -403,6 +543,8 @@ describe('public-endpoint-check.mjs', () => {
       expect(out).not.toContain('user:pass');
       expect(out).not.toContain('SHOULD_NOT_APPEAR');
       expect(out).not.toContain('unknown-option');
+      expect(out).not.toContain('abc');
+      expect(out).not.toContain('99999');
     }
   });
 
