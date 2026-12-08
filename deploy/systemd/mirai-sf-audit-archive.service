@@ -17,7 +17,9 @@ OnFailure=mirai-sf-onfailure@%n.service
 Type=oneshot
 Environment=PATH=%h/.nvm/versions/node/v22.22.3/bin:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 Environment=MIRAI_SF_ENV_FILE=%h/.config/mirai-sf/preview.conf
-Environment=AUDIT_ARCHIVE_DIR=%h/.local/state/mirai-sf/audit
+# preview.conf に AUDIT_ARCHIVE_DIR がある場合はそちらが優先される（with-env の仕様）。
+# 実測（2026-12-09）の有効値に合わせて audit-staging を指定する。
+Environment=AUDIT_ARCHIVE_DIR=%h/.local/state/mirai-sf/audit-staging
 WorkingDirectory=%h/Projects/Software-Factory-Project
 ExecStart=/usr/bin/env bash scripts/ops/audit-archive-run.sh
 TimeoutStartSec=600

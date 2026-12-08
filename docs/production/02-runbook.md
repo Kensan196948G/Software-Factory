@@ -134,7 +134,7 @@ journalctl --user -u mirai-sf-prod-backup -u mirai-sf-prod-restore-drill -n 40 -
 
 **機械的に確認できる項目（1・2・9 の一部）は `pnpm ops:prod:acceptance <SHA>` でまとめて検証できる**（2026-11-06 追加）。healthz/readyz・commit 一致・unit 状態・起動以降の 5xx・healthcheck の状態・R2 の直近世代を一度に確認し、全項目 PASS なら exit 0、FAIL があれば exit 1、引数不正は exit 2 を返す。下表の 4〜8（人の操作・業務フロー）は従来どおり個別に実施する。
 
-**デプロイ直後の `healthCommit` の 5 分窓**: healthcheck は 5 分間隔のため、切替直後は `healthcheck.json` の `healthCommit` が旧 SHA のことがある。`ops:prod:acceptance` は healthCommit 一致を検査するので、healthcheck を 1 回実行するか次の 5 分実行を待つ（詳細は `03` §4.5）。バッチ7で `--wait-healthcheck` を追加予定（dev 担当、本稿時点では未マージ）。バッチ7の ops 追記（§14）も参照。
+**デプロイ直後の `healthCommit` の 5 分窓**: healthcheck は 5 分間隔のため、切替直後は `healthcheck.json` の `healthCommit` が旧 SHA のことがある。`ops:prod:acceptance` は healthCommit 一致を検査するので、healthcheck を 1 回実行するか次の 5 分実行を待つ（詳細は `03` §4.5）。バッチ7で `--wait-healthcheck <秒>` を追加済み（15 秒間隔・既定 0。`pnpm ops:prod:acceptance <sha> --wait-healthcheck 360`）。バッチ7の ops 追記（§14）も参照。
 
 **Staging でも同じ検査を使える**（本番前の事前確認。Staging は R2 送信の対象外なので `--skip-offsite`）:
 

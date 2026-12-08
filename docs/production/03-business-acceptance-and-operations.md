@@ -122,7 +122,7 @@ MIRAI_SF_ENV_FILE="$HOME/.config/mirai-sf/prod.conf" \
 - `pnpm ops:prod:acceptance <SHA>` は、healthcheck の状態ファイル（`healthcheck.json`）の `healthCommit` が対象 SHA と一致することを検査する。
 - healthcheck は 5 分間隔の timer。デプロイ直後は状態ファイルが旧 SHA のままで、受入が 1 件 FAIL することがある（2026-11-19 の例: `56` §5。healthCommit が前 SHA のため初回 FAIL、healthcheck を 1 回実行して再実行）。
 - 直後に FAIL した場合は、まず healthcheck を 1 回実行して `healthCommit` を更新するか、次の 5 分実行を待ってから再実行する（`systemctl --user start mirai-sf-prod-healthcheck.service`）。`/healthz` の commit が一致していても、healthcheck の状態ファイルは別である。
-- バッチ7で `ops:prod:acceptance` に `--wait-healthcheck` を追加予定（dev 担当）。**本稿時点では main に未マージ**のため、現行コマンドにこのフラグは無い。実装が入ったら、待機時間を含む実行結果（待機の成否・試行回数）を記録する。
+- バッチ7で `ops:prod:acceptance` に `--wait-healthcheck <秒>` を追加済み（15 秒間隔で healthCommit の一致を待つ。既定 0）。待機時間を含む実行結果（待機の成否・試行回数）を記録する。例: `pnpm ops:prod:acceptance <sha> --wait-healthcheck 360`。
 
 ## 5. 運用残課題（対応案。設定は未変更）
 
