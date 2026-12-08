@@ -6,8 +6,10 @@
 # （サンプル数・成功率・連続失敗の最大・最終成功時刻・commit の種類数）を JSON のまま保存する。
 # 合否は判定しない（health-snapshot の --report と同じ。表示のみ）。
 #
-#   bash scripts/ops/slo-report.sh              # 直近 30 日
-#   bash scripts/ops/slo-report.sh --days 7     # 直近 7 日
+#   bash scripts/ops/slo-report.sh                  # 直近 30 日
+#   bash scripts/ops/slo-report.sh --days 7         # 直近 7 日
+#   bash scripts/ops/slo-report.sh --keep-days 30   # 保持期間を 30 日に変える
+#   bash scripts/ops/slo-report.sh --keep-days 0    # 古いレポートを削除しない
 #
 # 保存先: ~/.local/state/mirai-sf/slo/availability-YYYY-MM-DD.json（JST の日付。
 #         MIRAI_SF_SLO_DIR で差し替え可）
@@ -15,7 +17,19 @@
 #   - 同じディレクトリの一時ファイルへ書いてから mv で置き換える（途中の欠けた JSON を残さない）
 #   - 同じ日に再実行したら上書きする（最新の集計を正とする）
 #
-# 終了コード: 0=保存できた / 1=保存できなかった、または集計が不完全（データ不足・不正な行）。
+# 保持期間（B3-4・2026-12-08 追加）:
+#   保存に成功した回に、同じディレクトリの availability-YYYY-MM-DD.json のうち
+#   **既定 90 日より古いもの**を削除する（--keep-days N で変更、0 で無効。
+#   環境変数 MIRAI_SF_SLO_KEEP_DAYS でも指定できる）。
+#   - 対象は「availability-YYYY-MM-DD.json という名前の通常ファイル」だけ。
+#     サブディレクトリ・別名のファイル（*.json.bak 等）には触れない。
+#   - シンボリックリンクは削除しない（リンク先のファイルを消さない）。
+#   - 今日のファイル（削除基準日より新しい）は消さない。JST の日付で比較する。
+#   - 削除した件数だけをログに出す（ファイルの中身・パス一覧は出さない）。
+#   - --keep-days 0 のときは削除しない（無効）。
+#
+# 終了コード: 0=保存できた / 1=保存できなかった、集計が不完全（データ不足・不正な行）、
+#   または古いレポートの削除に失敗（保存したレポートは残す）。
 #   health-snapshot の --report は「サンプルが無い・読めない行がある」とき exit 1 を返すが、
 #   その場合も正しい JSON は出るため、**ファイルは残して exit 1**（証跡を捨てない）。
 #   JSON を出せなかった場合（スクリプトの異常）だけはファイルを置き換えない。
@@ -32,15 +46,18 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
 
 usage() {
   cat <<'USAGE'
-使い方: bash scripts/ops/slo-report.sh [--days N]
-  --days N  集計する期間（日）。既定 30、1〜365。
-  --help    この使い方を表示する。
+使い方: bash scripts/ops/slo-report.sh [--days N] [--keep-days N]
+  --days N       集計する期間（日）。既定 30、1〜365。
+  --keep-days N  保存済みレポートの保持期間（日）。既定 90、0〜3650。0 で無効（削除しない）。
+                 対象は availability-YYYY-MM-DD.json の通常ファイルだけ（シンボリックリンクは消さない）。
+  --help         この使い方を表示する。
 保存先: ~/.local/state/mirai-sf/slo/availability-YYYY-MM-DD.json（0600。ディレクトリ 0700）
-終了コード: 0=保存できた / 1=保存できなかった、または集計が不完全
+終了コード: 0=保存できた / 1=保存できなかった、または集計が不完全、または削除に失敗
 USAGE
 }
 
 days="${MIRAI_SF_SLO_DAYS:-30}"
+keep_days="${MIRAI_SF_SLO_KEEP_DAYS:-90}"
 while (($# > 0)); do
   case "$1" in
     --days)
@@ -50,6 +67,15 @@ while (($# > 0)); do
       ;;
     --days=*)
       days="${1#--days=}"
+      shift
+      ;;
+    --keep-days)
+      (($# >= 2)) || die "--keep-days に値がありません"
+      keep_days="$2"
+      shift 2
+      ;;
+    --keep-days=*)
+      keep_days="${1#--keep-days=}"
       shift
       ;;
     --help | -h)
@@ -64,10 +90,53 @@ while (($# > 0)); do
 done
 [[ "$days" =~ ^[1-9][0-9]{0,2}$ ]] || die "--days は 1〜365 の整数で指定してください（値はログへ出しません）"
 ((days <= 365)) || die "--days は 1〜365 の整数で指定してください（値はログへ出しません）"
+[[ "$keep_days" =~ ^[0-9]{1,4}$ ]] || die "--keep-days は 0〜3650 の整数で指定してください（値はログへ出しません）"
+((keep_days <= 3650)) || die "--keep-days は 0〜3650 の整数で指定してください（値はログへ出しません）"
+
+# 保持期間を超えた日次レポートを削除する（B3-4）。削除した件数をログに出す。
+#   対象: $1 直下の availability-YYYY-MM-DD.json に一致する通常ファイルだけ。
+#   除外: シンボリックリンク（リンク先を消さない）・サブディレクトリ・別名のファイル。
+#   比較: JST の日付。$2 日より古い（削除基準日より前の）ものを消す。$2=0 は無効。
+#   戻り値: 0=削除できた（0 件を含む）/ 1=基準日を計算できない・削除に失敗した
+prune_old_reports() {
+  local dir="$1" keep="$2" cutoff="" path name date_text deleted=0 failed=0
+  if ((keep == 0)); then
+    log "保持期間: 無効（--keep-days 0）。古いレポートは削除しません"
+    return 0
+  fi
+  cutoff="$(TZ=Asia/Tokyo date -d "-${keep} days" +%F)" || {
+    log "保持期間: 基準日を計算できないため削除しません（keep-days=${keep}）"
+    return 1
+  }
+  while IFS= read -r -d '' path; do
+    name="${path##*/}"
+    [[ "$name" =~ ^availability-([0-9]{4}-[0-9]{2}-[0-9]{2})\.json$ ]] || continue
+    date_text="${BASH_REMATCH[1]}"
+    # 数字だけにして整数で比べる（ロケールの照合順に依存させない）。年 4 桁固定なので 10# で足りる
+    ((10#${date_text//-/} < 10#${cutoff//-/})) || continue
+    # find -type f でシンボリックリンクは来ないが、二重に確かめる（リンク先を消さない）
+    if [[ -L "$path" || ! -f "$path" ]]; then
+      continue
+    fi
+    if rm -f -- "$path"; then
+      deleted=$((deleted + 1))
+    else
+      failed=$((failed + 1))
+    fi
+  done < <(find "$dir" -mindepth 1 -maxdepth 1 -type f -name 'availability-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].json' -print0 2>/dev/null)
+  log "古いレポートを削除しました: ${deleted} 件（keep-days=${keep}、基準日 ${cutoff} より前。対象は availability-YYYY-MM-DD.json の通常ファイルのみ）"
+  if ((failed > 0)); then
+    log "古いレポートの削除に失敗: ${failed} 件（権限等。ファイルは残っています）"
+    return 1
+  fi
+  return 0
+}
 
 ops_use_node
 
 out_dir="${MIRAI_SF_SLO_DIR:-$HOME/.local/state/mirai-sf/slo}"
+# 削除（保持期間）を行うため、保存先が空・ルートでないことを先に確かめる
+[[ -n "$out_dir" && "$out_dir" != "/" ]] || die "保存先に空・/ は指定できません"
 day="$(TZ=Asia/Tokyo date +%F)"
 out="$out_dir/availability-$day.json"
 tmp="$out.tmp.$$"
@@ -123,8 +192,19 @@ node -e '
 ' "$out" | while IFS= read -r line; do log "$line"; done
 
 log "保存しました: $out（$(stat -c '%s' "$out") バイト、0600）"
+
+# 保持期間を超えた古いレポートを削除する（保存が成功した回だけ。B3-4）。
+# 削除に失敗しても、いま保存したレポートは残す（証跡を捨てない）。終了コードは 1 にする。
+retention_ok=1
+if [[ "$out_dir" != "/" ]] && ! prune_old_reports "$out_dir" "$keep_days"; then
+  retention_ok=0
+  status=1
+fi
+
 if [[ "$status" -eq 0 ]]; then
-  log "SLO レポート OK（集計は完全。合否の判定はしない）"
+  log "SLO レポート OK（集計は完全。合否の判定はしない。古いレポートの削除も完了）"
+elif [[ "$retention_ok" -eq 0 ]]; then
+  log "SLO レポート NG（古いレポートの削除に失敗。集計の状態は上の dataStatus / 理由を確認）"
 else
   log "SLO レポート NG（集計が不完全。理由は上の dataStatus / 理由を確認）"
 fi
