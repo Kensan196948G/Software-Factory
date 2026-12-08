@@ -564,6 +564,10 @@ ls -l <release>/node_modules/.bin/tsx     # 無ければ pnpm install --frozen-l
   200・`status=ok`・`db.ok=true`、(3) `mirai-sf-tunnel.service` / `mirai-sf-prod-tunnel.service` が active。
 - 記録: `~/.local/state/mirai-sf/public-endpoint/YYYY-MM.jsonl`（JST の月。ディレクトリ 0700・ファイル 0600、
   1 行 1 回の追記）。クエリ・パス・本文・Cookie は記録しない（秘密・トークンは扱わない）。
+- 保持期間（バッチ4で追加）: 既定 **24 か月**（`--keep-months N`、0 で無効）。記録ディレクトリ直下の
+  `YYYY-MM.jsonl` の**通常ファイルだけ**を対象に、基準月（今日 − N か月）より古い月を削除する
+  （24 か月前ちょうどは残す）。シンボリックリンク・別名・サブディレクトリは削除しない。
+  `--dry-run` は削除せず対象件数だけを出す。削除に失敗した回は exit 1（記録自体は行う）。
 - 到達できない・タイムアウト・期待外の応答・トンネル停止・記録失敗は **exit 1**（`reachable:false` も記録し、
   失敗を隠さない）。失敗は `OnFailure` で `alerts.jsonl` に残る（§10）。
 - 手動で見る:
@@ -571,6 +575,7 @@ ls -l <release>/node_modules/.bin/tsx     # 無ければ pnpm install --frozen-l
 ```bash
 cd /mnt/storage/Software-Factory/Software-Factory
 node scripts/ops/public-endpoint-check.mjs --dry-run          # 確認だけ（記録しない）
+node scripts/ops/public-endpoint-check.mjs --keep-months 24 --dry-run   # 保持期間の削除対象を確認（削除しない）
 node scripts/ops/public-endpoint-check.mjs --json             # 記録して JSON を出す
 tail -n 1 ~/.local/state/mirai-sf/public-endpoint/"$(TZ=Asia/Tokyo date +%Y-%m)".jsonl
 ```
