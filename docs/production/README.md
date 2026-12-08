@@ -1,0 +1,82 @@
+# 本番ドキュメント索引（docs/production）
+
+- 生成: 2026-12-08（バッチ4）。`docs/production/*.md` の見出しから自動生成。
+- まず読む: 下の「主要文書」→ 必要に応じて「全記録」。
+
+## 主要文書
+
+- [00-adr.md](00-adr.md) — 本番基盤 ADR（Production Architecture Decision Record）
+- [02-runbook.md](02-runbook.md) — 本番（Production）運用手順
+- [07-slo-and-measurement.md](07-slo-and-measurement.md) — SLO と計測（Q-12 数値目標）
+- [26-release-status.md](26-release-status.md) — 本番の状態・承認・用語の正本（2026-11-09）
+- [62-production-hardening-baseline-20261207.md](62-production-hardening-baseline-20261207.md) — 本番構築ハードニング 基準実測（2026-12-07）
+- [64-production-hardening-result-20261207.md](64-production-hardening-result-20261207.md) — 本番ハードニング 10ステップ 実施記録（2026-12-07）
+- [70-batch2-result-20261208.md](70-batch2-result-20261208.md) — バッチ2 実施記録（2026-12-08 / 再起動監視・通知・SLO日次レポート・受入半自動化・依存更新・監査CI）
+- [73-batch3-result-20261208.md](73-batch3-result-20261208.md) — バッチ3 実施記録（2026-12-08 / メール通知・SLO保持・外形監視・runbook整理・性能再測・門禁資料更新）
+
+## 全記録（ファイル名順）
+
+- [01-staging-acceptance.md](01-staging-acceptance.md) — Staging 受入確認（本番構築の前提）
+- [03-business-acceptance-and-operations.md](03-business-acceptance-and-operations.md) — 本番業務受入と運用残課題の実施計画
+- [04-external-approver-allowlist.md](04-external-approver-allowlist.md) — 外部承認者1名の個別メール許可
+- [05-approver-ui-correction.md](05-approver-ui-correction.md) — 承認者選択UIの是正（未配備）
+- [06-staging-parity-and-autofollow.md](06-staging-parity-and-autofollow.md) — Staging の main 自動追従と Staging/本番の状態（実測）
+- [08-credential-hygiene.md](08-credential-hygiene.md) — 資格情報の衛生（分離・ローテーション）と残存リスク
+- [09-list-filter-performance.md](09-list-filter-performance.md) — 一覧の信号絞り込み（L-08）の性能実測
+- [10-release-verification-20261104.md](10-release-verification-20261104.md) — 2026-11-04 配備後再確認と検証境界
+- [11-production-release-20261105.md](11-production-release-20261105.md) — 2026-11-05 本番リリース（07613ce）と技術受入の記録
+- [12-credential-rotation-plan.md](12-credential-rotation-plan.md) — 資格情報の棚卸しと rotation の実施計画
+- [13-r2-retention-plan.md](13-r2-retention-plan.md) — R2 オフサイトバックアップの保持（ライフサイクル）計画
+- [14-independent-dr.md](14-independent-dr.md) — 14. オフサイトだけからの独立復旧（ホスト喪失を想定）
+- [15-ops-assurance-plan-20261105.md](15-ops-assurance-plan-20261105.md) — 運用保証の 10 ステップ計画（2026-11-05）
+- [16-ops-assurance-evidence-20261105.md](16-ops-assurance-evidence-20261105.md) — 運用保証 第 2 ラウンドの実測記録（2026-11-05）
+- [17-staging-access-jwt-rollout-20261106.md](17-staging-access-jwt-rollout-20261106.md) — Staging の Access JWT 検証の有効化と旧セッション失効の記録（2026-11-06）
+- [18-verification-20261106.md](18-verification-20261106.md) — Staging・本番の再検証と Issue #102 のコード修正（2026-11-06）
+- [19-ops-session-revoke.md](19-ops-session-revoke.md) — セッション失効の運用手順（監査の空白の是正、2026-11-06）
+- [20-batch1-20261106.md](20-batch1-20261106.md) — 第 1 バッチ（10 項目）実行記録 — 2026-11-06
+- [21-staging-autofollow-pnpm12-20261106.md](21-staging-autofollow-pnpm12-20261106.md) — Staging 自動追従の失敗（pnpm 12 のビルド許可）と復旧 — 2026-11-06
+- [22-batch2-plan-20261106.md](22-batch2-plan-20261106.md) — 第 2 バッチ計画（10 項目）— 2026-11-06
+- [23-drills-20261106.md](23-drills-20261106.md) — 復旧訓練と本番前チェックの実測（2026-11-06 第 3 ラウンド）
+- [24-production-deploy-runbook.md](24-production-deploy-runbook.md) — 本番配備当日の手順（承認後）
+- [25-batch3-plan-20261107.md](25-batch3-plan-20261107.md) — 第 3 バッチ計画（10 項目）— 2026-11-07
+- [27-runtime-p0-evidence-20261109.md](27-runtime-p0-evidence-20261109.md) — ランタイム P0 実行証跡（2026-11-09）
+- [28-release-gate-prep-20261110.md](28-release-gate-prep-20261110.md) — リリース門禁の準備（2026-11-10）
+- [29-tc-expectation-gaps-20261110.md](29-tc-expectation-gaps-20261110.md) — TC 期待値の差分（4 箇所＋1）と扱い（2026-11-10）
+- [30-deploy-approval-20261110.md](30-deploy-approval-20261110.md) — 配備承認の依頼（2026-11-10）
+- [31-tc-expectation-ui-revision-20261110.md](31-tc-expectation-ui-revision-20261110.md) — TC 期待値の改訂手順と反映記録（G1・G3・G4）
+- [32-staging-user-charset-20261111.md](32-staging-user-charset-20261111.md) — Staging 利用者の追加と文字化け修正の本番配備（2026-11-11）
+- [33-review-ui-step1-20261111.md](33-review-ui-step1-20261111.md) — 確認・承認画面と右端固定パネル（D-01/D-21 第1弾）
+- [34-access-logout-fix-20261111.md](34-access-logout-fix-20261111.md) — Access ログアウト後の再ログイン不能（No Access cookie found）— 原因と修正（2026-11-11）
+- [35-mirai-directory-deploy-20261111.md](35-mirai-directory-deploy-20261111.md) — Mirai-Info の部署・社員名への整合 — 本番配備記録（2026-11-11）
+- [36-release-readiness-20261113.md](36-release-readiness-20261113.md) — リリース準備の実測と回帰 E2E の補強（2026-11-13）
+- [37-approver-id-station-fix-20261113.md](37-approver-id-station-fix-20261113.md) — ステーション画面の承認者を利用者 ID で選ぶ — 回帰の原因と修正（2026-11-13）
+- [38-station-modal-reason-fix-20261113.md](38-station-modal-reason-fix-20261113.md) — ステーション画面のダイアログ 2 件の修正 — 閉じた後のパスワード残存と、理由なし取消の成功表示（2026-11-13）
+- [39-production-sync-20261113.md](39-production-sync-20261113.md) — 本番の文書・テスト同期（2026-11-13 / c687363d）
+- [40-release-17c91f43-20261113.md](40-release-17c91f43-20261113.md) — 本番配備 17c91f43（2026-11-13 / 保存失敗 P0・P1 修正）
+- [41-qa-update-20261113.md](41-qa-update-20261113.md) — QA 正本（品質工作台）の更新記録（2026-11-13）
+- [42-business-acceptance-plan-20261113.md](42-business-acceptance-plan-20261113.md) — 業務受入の実施計画（2026-11-13 / 本番 17c91f43）
+- [43-readiness-review-20261118.md](43-readiness-review-20261118.md) — 本番 readiness レビュー（2026-11-18 / Staging・本番の実測と残リスク）
+- [44-two-account-verification-20261118.md](44-two-account-verification-20261118.md) — 2アカウント認証運用の業務フロー実測（2026-11-18 / 隔離環境）
+- [45-auth-two-account-20261118.md](45-auth-two-account-20261118.md) — ログイン・認証の2アカウント化（2026-11-18）
+- [46-release-bb7c2426-20261118.md](46-release-bb7c2426-20261118.md) — 本番配備 bb7c2426（2026-11-18 / main への同期と認証2アカウント化）
+- [47-qa-update-20261118.md](47-qa-update-20261118.md) — 品質工作台（QA 正本）の更新（2026-11-18 / 本番 bb7c2426）
+- [48-ui-acceptance-rehearsal-20261118.md](48-ui-acceptance-rehearsal-20261118.md) — 業務受入の画面予行（2026-11-18 / 隔離環境）
+- [49-business-acceptance-record-20261118.md](49-business-acceptance-record-20261118.md) — 業務受入の実施記録（2026-11-18 / 本番 bb7c2426・2アカウント）
+- [50-release-0fed44be-20261118.md](50-release-0fed44be-20261118.md) — 本番配備 0fed44be（2026-11-18 / 業務画面の F-3・F-1 修正）
+- [51-approval-e2e-20261118.md](51-approval-e2e-20261118.md) — 承認プロセスの E2E 実施記録（2026-11-18〜19 / 層①②③実測・C1/C2 修正後 23/23）
+- [52-release-5700fa76-20261119.md](52-release-5700fa76-20261119.md) — 本番配備 5700fa76（2026-11-19 / F-1・F-2・C1・C2・F-3 の修正）
+- [53-qa-gate-5700fa76-20261119.md](53-qa-gate-5700fa76-20261119.md) — 品質門禁の再申請 5700fa76（2026-11-19）
+- [54-ui-defects-acceptance-20261119.md](54-ui-defects-acceptance-20261119.md) — UI 既知不具合 UI-F-2 / F-6 / F-8 の現状と受容判断（2026-11-19）
+- [55-release-b8b9427f-20261119.md](55-release-b8b9427f-20261119.md) — 本番配備 b8b9427f（2026-11-19 / 実 runner の verifying 修正 #205）
+- [56-release-80db562a-20261119.md](56-release-80db562a-20261119.md) — 本番配備 80db562a（2026-11-19 / #208 の worker 修正を含む）
+- [57-release-18d6dd99-20261119.md](57-release-18d6dd99-20261119.md) — 本番配備 18d6dd99（2026-11-19 / README の UI 更新と依存更新）
+- [60-production-build-plan-20261129.md](60-production-build-plan-20261129.md) — 本番環境構築 10ステップ計画（2026-11-29）
+- [61-production-acceptance-sheet-20261129.md](61-production-acceptance-sheet-20261129.md) — 本番 業務受入 実施シート（2026-11-29 版）
+- [63-ops-hardening-20261207.md](63-ops-hardening-20261207.md) — ops ハードニング（本番日次保守・ロールバック readiness・unit 品質）2026-12-07
+- [66-notification-20261208.md](66-notification-20261208.md) — 失敗通知の外部送信（webhook・宛先は設定で差し替え）2026-12-08
+- [67-business-acceptance-automation-20261208.md](67-business-acceptance-automation-20261208.md) — 本番業務受入の半自動化（2026-12-08）
+- [68-quality-gate-package-20261208.md](68-quality-gate-package-20261208.md) — 品質門禁パッケージ（2026-12-08 16:50 JST 時点）
+- [69-batch2-ops-20261208.md](69-batch2-ops-20261208.md) — バッチ2 運用整備（healthcheck の再起動検知・tunnel unit 収載・SLO 日次レポート・runbook）2026-12-08
+- [71-batch3-ops-20261208.md](71-batch3-ops-20261208.md) — バッチ3 運用整備（SLO レポート保持期間・runbook §11 統合・外部外形監視）2026-12-08
+- [71-perf-20261208.md](71-perf-20261208.md) — 一覧（list-filter）の性能再測（2026-12-08）
+- [72-batch3-notification-20261208.md](72-batch3-notification-20261208.md) — バッチ3 通知（メール通知の実装・B3-2）2026-12-08
