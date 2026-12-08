@@ -1,0 +1,22 @@
+# 本番の全体 RTO 訓練（週次のリハーサル）を実行する（B5-5）。
+# `scripts/ops/rto-drill.sh` は本番を止めずに「検知→判断→別DBへ最新の R2 dump を復元→検証→切替判断」を
+# 計測する。**本番 DB・サービス・Cloudflare は変更しない**（一時 DB `mirai_sf_rto_*` を作成し、名前を検査してから
+# 削除する。切替は判断の記録だけ）。所要時間・段階・成否は JSON で journal に出る。
+# 失敗したら mirai-sf-onfailure@.service でローカル記録（alerts.jsonl＋journal err）。runbook §10
+# 実行元は current ではなく常設のチェックアウト（リリースのデプロイに依存せず訓練を続ける）。
+# 有効化は Lead が行う（実機 unit の配備は repo 側の変更と分離する）。
+[Unit]
+Description=Mirai SF production RTO drill (weekly rehearsal)
+After=network.target
+# 失敗したら mirai-sf-onfailure@.service でローカル記録（alerts.jsonl＋journal err）。runbook §10
+OnFailure=mirai-sf-onfailure@%n.service
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/.nvm/versions/node/v22.22.3/bin:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+WorkingDirectory=%h/Projects/Software-Factory-Project
+ExecStart=/usr/bin/env bash scripts/ops/rto-drill.sh
+TimeoutStartSec=900
+SyslogIdentifier=mirai-sf-prod-rto-drill
+StandardOutput=journal
+StandardError=journal
