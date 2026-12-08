@@ -1,0 +1,27 @@
+# 外部外形監視（B3-6）。`scripts/ops/public-endpoint-check.mjs` を 1 日 1 回実行し、
+# 1. 公開 URL（sf.mirai-dx-platform.com / sf-prod.mirai-dx-platform.com）が未認証で
+#    HTTP 302 を返し、location が *.cloudflareaccess.com であること（リダイレクトは追わない）
+# 2. ローカルの /healthz（127.0.0.1:8782 = Staging / 8783 = 本番）が 200・status=ok・db.ok=true
+# 3. Cloudflare Tunnel の unit（mirai-sf-tunnel / mirai-sf-prod-tunnel）が active
+# を確認し、結果を ~/.local/state/mirai-sf/public-endpoint/YYYY-MM.jsonl（0600・ディレクトリ 0700）へ
+# 1 行追記する。クエリ・パス・本文・Cookie は記録しない（location のホストだけ）。
+#
+# 到達できない・期待外の応答・トンネル停止・記録失敗は exit 1（隠さない）。失敗は
+# mirai-sf-onfailure@.service でローカル記録する（alerts.jsonl＋journal err）。runbook §10
+# 実行元は current ではなく常設のチェックアウト（リリースのデプロイに依存せず監視を続ける）。
+# 有効化は Lead が行う（実機 unit の配備は repo 側の変更と分離する）。
+[Unit]
+Description=Mirai SF public endpoint check (public URL 302 to Cloudflare Access, local healthz, tunnel)
+After=network.target
+# 失敗したら mirai-sf-onfailure@.service でローカル記録（alerts.jsonl＋journal err）。runbook §10
+OnFailure=mirai-sf-onfailure@%n.service
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/.nvm/versions/node/v22.22.3/bin:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+WorkingDirectory=%h/Projects/Software-Factory-Project
+ExecStart=/usr/bin/env node scripts/ops/public-endpoint-check.mjs
+TimeoutStartSec=120
+SyslogIdentifier=mirai-sf-public-endpoint
+StandardOutput=journal
+StandardError=journal
