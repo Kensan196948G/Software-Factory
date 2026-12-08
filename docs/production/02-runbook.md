@@ -208,7 +208,7 @@ pnpm ops:prod:rollback <戻し先SHA>
   （警告のみ。監視の欠測で緑を赤にしない）。NG 時の見方と意図的な再起動の扱いは §12-2。
 - 設定ファイル `prod.conf` は読まない（release.env の COMMIT_SHA だけを照合）。秘密は出力しない。
 - 失敗は `systemctl --user --failed` と `journalctl --user -u mirai-sf-prod-healthcheck` で見る。
-  失敗はローカル記録（`alerts.jsonl`＋journal err）へ残る（§10）。外部通知（Slack 等）は未設定（通知先・送信方式の承認待ち。§10 の `MIRAI_SF_NOTIFY_CMD` で後から有効化できる）。通知送信自体に Access サービストークンは不要。Access 認証付きの公開経路監視は別課題であり、最小権限の機械認証を設計してから追加する。現行のサービストークン認証は ACCESS_ALLOWED_EMAILS の先頭（なければ seed 管理者メール）の利用者へマッピングし、その権限を引き継ぐため、本番監視用として安易に有効化しない。
+  失敗はローカル記録（`alerts.jsonl`＋journal err）へ残る（§10）。外部通知は webhook / メール送信の実装があるが、宛先未設定のため実送信は未実施（`66`/`72`/`76`。§10・§12-4）。通知送信自体に Access サービストークンは不要。Access 認証付きの公開経路監視は別課題であり、最小権限の機械認証を設計してから追加する。現行のサービストークン認証は ACCESS_ALLOWED_EMAILS の先頭（なければ seed 管理者メール）の利用者へマッピングし、その権限を引き継ぐため、本番監視用として安易に有効化しない。
 - Staging は従来どおり `mirai-sf-healthcheck.timer`（8782・`environment=staging`）。本番と混在させない。
 
 ```bash
@@ -284,10 +284,11 @@ cat ~/.local/state/mirai-sf-prod/healthcheck.json                          # ok=
 
 監視・バックアップ・復元訓練・自動配備の unit が failed になったら、`mirai-sf-onfailure@.service` で記録する（2026-11-05 追加。配置・有効化は Lead が行う）。
 
-- **対象**: 本番の `mirai-sf-prod-healthcheck` / `mirai-sf-prod-backup` / `mirai-sf-prod-restore-drill`、Staging の `mirai-sf-healthcheck` / `mirai-sf-autofollow`。各 `.service` の `[Unit]` に `OnFailure=mirai-sf-onfailure@%n.service` がある。
+- **対象**: `mirai-sf-onfailure@.service` 自身（`OnFailure=` 空）と `mirai-sf-alerts-digest`（自己ループ回避で意図的に無し）は対象外。それ以外の service には `OnFailure=mirai-sf-onfailure@%n.service` がある（`63` §4-2、`deploy/systemd/*.service` が正本）。**例外: Staging の `mirai-sf-tunnel.service` には現時点で無い（unit のコメントどおり別途判断）**。
 - **既定の通知先はローカル記録だけ**（外部へは勝手に送らない）:
   1. `~/.local/state/mirai-sf/alerts.jsonl` へ 1 行追記（`{"at","unit","result"}` のみ。0600。秘密は書かない）
   2. journal へ priority=err で 1 行（`journalctl --user -p err -t mirai-sf-onfailure`）
+- **送信の実装**: webhook（`scripts/ops/notify-webhook.mjs` + `notify-webhook-run.sh`）とメール（`scripts/ops/notify-mail.mjs` + `notify-mail-run.sh`）がある。宛先は `notify.env` で設定し、`scripts/ops/notify-test.sh --dry-run`（設定検証のみ）→ `scripts/ops/notify-test.sh`（実送信）で疎通確認できる（`76`）。**12/8 時点で `notify.env` は未作成、実送信は未実施**。
 - **任意の外部送信**: `~/.config/mirai-sf/notify.env` に `MIRAI_SF_NOTIFY_CMD=<絶対パス>` があるときだけ、そのコマンドを `<unit> <result> <at>` の引数で実行する（30 秒で打ち切り）。値・コマンドの出力は表示しない。ファイルや変数が無ければスキップして exit 0。`notify.env` は読む前に検査し、通常ファイル（symlink・ディレクトリ不可）・本人所有・group/other の権限ビットなし（`chmod 600`。0640/0644/0604 等は不可）・読取可能のいずれかを満たさなければ送信せず exit 4。外部送信先の追加は所有者の承認後に行う。
 - **終了コード**: 0=記録済み（外部送信なし／OK）、2=unit 名が不正（改行・記号。記録しない）、3=ローカル記録に失敗、4=外部送信の設定不正・失敗（ローカル記録は済み）。2〜4 では通知 unit 自身が failed になる（`systemctl --user --failed` に `mirai-sf-onfailure@…` が出ていれば、通知経路の異常）。
 - ExecStart は `/bin/sh` と coreutils だけで完結し、git ワークツリーのスクリプトに依存しない（ツリーが壊れているときこそ通知が要るため）。正本は `deploy/systemd/mirai-sf-onfailure.body.sh`。unit の ExecStart 行は手で書かず、`node scripts/ops/tests/onfailure-execstart.mjs` で生成する。`pnpm test:ops` が正本と unit の一致を検証する。
@@ -366,22 +367,23 @@ NODE_PATH=<repo>/node_modules node ~/.local/share/mirai-sf/ops/provision-roles.c
 
 ### 11-4. タイマー（2026-11-29 に有効化、2026-12-08 に追記）
 
-| タイマー                                                         | 周期            | 内容                                                                      |
-| ---------------------------------------------------------------- | --------------- | ------------------------------------------------------------------------- |
-| `mirai-sf-healthcheck.timer` / `mirai-sf-prod-healthcheck.timer` | 5 分            | 外形監視（healthz・DB・バックアップ鮮度）                                 |
-| `mirai-sf-prod-backup.timer`                                     | 毎時            | 本番バックアップ＋オフサイト送信                                          |
-| `mirai-sf-backup.timer`                                          | 毎日 02:30      | Staging バックアップ                                                      |
-| `mirai-sf-restore-drill.timer`                                   | 毎週 日曜 03:30 | Staging 復元訓練                                                          |
-| `mirai-sf-prod-restore-drill.timer`                              | 毎週 日曜 04:30 | 本番復元訓練                                                              |
-| `mirai-sf-health-snapshot.timer`                                 | 5 分            | 可用性の記録（`/healthz` ×2 を 1 行追記）                                 |
-| `mirai-sf-alerts-digest.timer`                                   | 毎日 07:00      | 失敗監視の日次ダイジェスト                                                |
-| `mirai-sf-slo-report.timer`                                      | 毎日 07:30      | 可用性（SLO）の日次レポート                                               |
-| `mirai-sf-prod-reminders.timer`                                  | 毎日 08:35      | 本番の日次保守（滞留通知・下書き TTL）                                    |
-| `mirai-sf-autofollow.timer`                                      | 10 分           | Staging の origin/main 追従（ゲート後）                                   |
-| `mirai-sf-public-endpoint.timer`                                 | 毎日 06:45      | 外部外形監視（公開 URL の 302/Access・ローカル healthz・トンネル。§13-1） |
-| `mirai-sf-prod-rto-drill.timer`                                  | 毎週 日曜 05:30 | 本番の RTO 訓練（復元・検証・切替判断の計測。§14-1）                      |
+| タイマー                                                         | 周期                    | 内容                                                                      |
+| ---------------------------------------------------------------- | ----------------------- | ------------------------------------------------------------------------- |
+| `mirai-sf-healthcheck.timer` / `mirai-sf-prod-healthcheck.timer` | 5 分                    | 外形監視（healthz・DB・バックアップ鮮度）                                 |
+| `mirai-sf-prod-backup.timer`                                     | 毎時                    | 本番バックアップ＋オフサイト送信                                          |
+| `mirai-sf-backup.timer`                                          | 毎日 02:30              | Staging バックアップ                                                      |
+| `mirai-sf-restore-drill.timer`                                   | 毎週 日曜 03:30         | Staging 復元訓練                                                          |
+| `mirai-sf-prod-restore-drill.timer`                              | 毎週 日曜 04:30         | 本番復元訓練                                                              |
+| `mirai-sf-health-snapshot.timer`                                 | 5 分                    | 可用性の記録（`/healthz` ×2 を 1 行追記）                                 |
+| `mirai-sf-secops-check.timer`                                    | 毎日 06:30（+最大10分） | 秘密情報スキャン・依存監査（`secops.json`）                               |
+| `mirai-sf-alerts-digest.timer`                                   | 毎日 07:00              | 失敗監視の日次ダイジェスト                                                |
+| `mirai-sf-slo-report.timer`                                      | 毎日 07:30              | 可用性（SLO）の日次レポート                                               |
+| `mirai-sf-prod-reminders.timer`                                  | 毎日 08:35              | 本番の日次保守（滞留通知・下書き TTL）                                    |
+| `mirai-sf-autofollow.timer`                                      | 10 分                   | Staging の origin/main 追従（ゲート後）                                   |
+| `mirai-sf-public-endpoint.timer`                                 | 毎日 06:45              | 外部外形監視（公開 URL の 302/Access・ローカル healthz・トンネル。§13-1） |
+| `mirai-sf-prod-rto-drill.timer`                                  | 毎週 日曜 05:30         | 本番の RTO 訓練（復元・検証・切替判断の計測。§14-1）                      |
 
-- `health-snapshot`〜`autofollow` の 5 行は 2026-12-08 にこの表へ追記した（`mirai-sf-autofollow.timer` は既存の運用、`mirai-sf-slo-report.timer` は同日追加）。時刻と記録の詳細は §12-1、可用性レポートは §12-3。`mirai-sf-public-endpoint.timer` はバッチ3（同日）に追加した（§13-1）。
+- `health-snapshot` / `alerts-digest` / `slo-report` / `prod-reminders` / `autofollow` の 5 行は 2026-12-08 にこの表へ追記した（`mirai-sf-autofollow.timer` は既存の運用、`mirai-sf-slo-report.timer` は同日追加）。時刻と記録の詳細は §12-1、可用性レポートは §12-3。`mirai-sf-public-endpoint.timer` はバッチ3（同日）に追加した（§13-1）。
 - `mirai-sf-prod-rto-drill.timer` はバッチ5（同日）に追加した（§14-1）。
 - いずれも `Persistent=true` のため、**長期間止めた後に有効化すると即時実行される**。有効化前に負荷と時間帯を確認する。
 - 有効・次回時刻は `systemctl --user list-timers --all` で見る（unit の配備・有効化は Lead が行う）。
@@ -432,16 +434,18 @@ pnpm ops:prod:rto-drill --local
 
 ### 12-1. 定期ジョブの一覧（2026-12-08 時点）
 
-| ジョブ                     | unit / timer                                             | 時刻・周期 | 記録・出力                                                                  |
-| -------------------------- | -------------------------------------------------------- | ---------- | --------------------------------------------------------------------------- |
-| 外形監視（Staging / 本番） | `mirai-sf-healthcheck` / `mirai-sf-prod-healthcheck`     | 5 分       | `~/.local/state/mirai-sf{,-prod}/healthcheck.json`（失敗は `alerts.jsonl`） |
-| 可用性の記録               | `mirai-sf-health-snapshot`                               | 5 分       | `~/.local/state/mirai-sf{,-prod}/availability/YYYY-MM.jsonl`（1 行/回）     |
-| 失敗監視のダイジェスト     | `mirai-sf-alerts-digest`                                 | 毎日 07:00 | `~/.local/state/mirai-sf/alerts-report.json`（exit 1 も成功扱い）           |
-| 可用性（SLO）レポート      | `mirai-sf-slo-report`                                    | 毎日 07:30 | `~/.local/state/mirai-sf/slo/availability-YYYY-MM-DD.json`（0600）          |
-| 本番の日次保守             | `mirai-sf-prod-reminders`                                | 毎日 08:35 | journal（滞留通知・下書き TTL。`MAIL_MODE=off` でも TTL は動く）            |
-| Staging 追従               | `mirai-sf-autofollow`                                    | 10 分      | journal（75=一時 skip は成功扱い）                                          |
-| 本番バックアップ           | `mirai-sf-prod-backup`                                   | 毎時       | `~/.local/state/mirai-sf-prod/backups/`（R2 送信記録付き）                  |
-| 復元訓練                   | `mirai-sf-restore-drill` / `mirai-sf-prod-restore-drill` | 毎週 日曜  | journal                                                                     |
+| ジョブ                     | unit / timer                                             | 時刻・周期              | 記録・出力                                                                  |
+| -------------------------- | -------------------------------------------------------- | ----------------------- | --------------------------------------------------------------------------- |
+| 外形監視（Staging / 本番） | `mirai-sf-healthcheck` / `mirai-sf-prod-healthcheck`     | 5 分                    | `~/.local/state/mirai-sf{,-prod}/healthcheck.json`（失敗は `alerts.jsonl`） |
+| 可用性の記録               | `mirai-sf-health-snapshot`                               | 5 分                    | `~/.local/state/mirai-sf{,-prod}/availability/YYYY-MM.jsonl`（1 行/回）     |
+| 秘密情報・依存監査         | `mirai-sf-secops-check`                                  | 毎日 06:30（+最大10分） | `~/.local/state/mirai-sf/secops.json`                                       |
+| 外部外形監視               | `mirai-sf-public-endpoint`                               | 毎日 06:45              | `~/.local/state/mirai-sf/public-endpoint/YYYY-MM.jsonl`                     |
+| 失敗監視のダイジェスト     | `mirai-sf-alerts-digest`                                 | 毎日 07:00              | `~/.local/state/mirai-sf/alerts-report.json`（exit 1 も成功扱い）           |
+| 可用性（SLO）レポート      | `mirai-sf-slo-report`                                    | 毎日 07:30              | `~/.local/state/mirai-sf/slo/availability-YYYY-MM-DD.json`（0600）          |
+| 本番の日次保守             | `mirai-sf-prod-reminders`                                | 毎日 08:35              | journal（滞留通知・下書き TTL。`MAIL_MODE=off` でも TTL は動く）            |
+| Staging 追従               | `mirai-sf-autofollow`                                    | 10 分                   | journal（75=一時 skip は成功扱い）                                          |
+| 本番バックアップ           | `mirai-sf-prod-backup`                                   | 毎時                    | `~/.local/state/mirai-sf-prod/backups/`（R2 送信記録付き）                  |
+| 復元訓練                   | `mirai-sf-restore-drill` / `mirai-sf-prod-restore-drill` | 毎週 日曜               | journal                                                                     |
 
 ```bash
 systemctl --user list-timers --all                 # 有効・次回時刻
@@ -513,6 +517,7 @@ node -e 'const r=require(process.env.HOME+"/.local/state/mirai-sf/slo/availabili
   **宛先（Slack・メール・チャット等）と手段は所有者が決める**。AI・自動処理が勝手に決めない／有効化しない。
 - `notify.env` は通常ファイル・本人所有・group/other の権限なし（`chmod 600`）でないと送信しない（exit 4）。
   設定を変えたら `systemctl --user start mirai-sf-onfailure@test.service` で疎通を確認する（§10）。
+- 送信の実装は webhook（`notify-webhook.mjs` / `notify-webhook-run.sh`）とメール（`notify-mail.mjs` / `notify-mail-run.sh`）。設定後は `scripts/ops/notify-test.sh --dry-run`（検証のみ）→ `scripts/ops/notify-test.sh`（実送信）で疎通確認できる（`76`）。
 
 ### 12-5. 切戻しの順序（`--check-only` → `--dry-run` → 実施）
 
@@ -550,7 +555,7 @@ ls -l <release>/node_modules/.bin/tsx     # 無ければ pnpm install --frozen-l
 ```
 
 - 実測（2026-12-08、読み取りのみ）: `releases/18d6dd999cf756a7d7711d2751a69a2422dc8c44/node_modules/.bin/tsx`
-  と `current`（`a65b1d65…`）の同ファイルの存在を確認した。§6 の 2026-11-29 の演習は、依存ディレクトリが
+  と `current`（2026-12-08 20:09 時点 `6dd7ae96…`）の同ファイルの存在を確認した。§6 の 2026-11-29 の演習は、依存ディレクトリが
   失われたリリースで起動できなかった例（`Cannot find package 'fastify'`）である。
 
 ## 13. 2026-12-08 時点の運用（バッチ3）
