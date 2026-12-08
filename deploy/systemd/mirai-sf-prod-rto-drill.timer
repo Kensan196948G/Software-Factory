@@ -1,0 +1,15 @@
+# 本番の RTO 訓練を毎週日曜 05:30 JST に実行する（B5-5）。
+# 本番復元訓練（日曜 04:30）と本番の日次保守（08:35）から時間をずらしてある。
+# Persistent=true で停止・サスペンド中の回を再開後に 1 回だけ補う。
+# 有効化は Lead が行う（実機 unit の配備は repo 側の変更と分離する）。
+[Unit]
+Description=Weekly RTO drill for Mirai SF production (Sunday 05:30 JST)
+
+[Timer]
+OnCalendar=Sun *-*-* 05:30:00 Asia/Tokyo
+AccuracySec=1min
+Persistent=true
+Unit=mirai-sf-prod-rto-drill.service
+
+[Install]
+WantedBy=timers.target

@@ -1,6 +1,6 @@
 # 本番ドキュメント索引（docs/production）
 
-- 生成: 2026-12-08（バッチ4）。`docs/production/*.md` の見出しから自動生成。
+- 生成: `docs/production/*.md` の H1 見出しから自動生成（手編集しない。再生成は `node scripts/ops/gen-docs-index.mjs`）。
 - まず読む: 下の「主要文書」→ 必要に応じて「全記録」。
 
 ## 主要文書
@@ -84,3 +84,5 @@
 - [74-batch4-ops-20261208.md](74-batch4-ops-20261208.md) — バッチ4 運用整備（SLO 保持の実削除確認・public-endpoint 記録の月次ローテーション）2026-12-08
 - [74-business-acceptance-checklist-20261208.md](74-business-acceptance-checklist-20261208.md) — 本番 業務受入 チェックリスト（2026-12-08）
 - [75-gate-application-draft-20261208.md](75-gate-application-draft-20261208.md) — 品質門禁 申請・承認ドラフト（2026-12-08 18:45 JST）
+- [77-batch5-ops-20261208.md](77-batch5-ops-20261208.md) — バッチ5 運用整備（RTO 訓練の週次 timer・public-endpoint の実削除確認・runbook 更新）2026-12-08
+- [78-docs-consistency-20261208.md](78-docs-consistency-20261208.md) — ドキュメント整合の監査（2026-12-08）

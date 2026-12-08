@@ -57,6 +57,7 @@
     "ops:rpo-report": "node scripts/ops/rpo-report.mjs",
     "ops:alerts-report": "node scripts/ops/alerts-report.mjs",
     "ops:health-snapshot": "node scripts/ops/health-snapshot.mjs",
+    "ops:docs-index": "node scripts/ops/gen-docs-index.mjs",
     "ops:repo-check": "node scripts/ops/repo-onboarding-check.mjs",
     "ops:prod:rto-drill": "bash scripts/ops/rto-drill.sh",
     "perf:list-filter": "tsx scripts/perf/list-filter-bench.ts"
