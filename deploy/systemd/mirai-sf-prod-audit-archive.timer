@@ -1,0 +1,15 @@
+# 監査ログの日次アーカイブを毎日 03:50 JST に実行する（B7-2）。
+# 本番バックアップ（毎時）・本番復元訓練（日曜 04:30）と重ならない時刻にした。
+# Persistent=true で停止・サスペンド中の回を再開後に 1 回だけ補う。
+# 有効化は Lead が行う（実機 unit の配備は repo 側の変更と分離する）。
+[Unit]
+Description=Daily audit log archive for Mirai SF production (03:50 JST)
+
+[Timer]
+OnCalendar=*-*-* 03:50:00 Asia/Tokyo
+AccuracySec=1min
+Persistent=true
+Unit=mirai-sf-prod-audit-archive.service
+
+[Install]
+WantedBy=timers.target

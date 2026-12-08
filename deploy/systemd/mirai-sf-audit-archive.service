@@ -1,0 +1,28 @@
+# 監査ログの日次アーカイブ（Staging。B7-2）。
+# `scripts/audit-archive.ts` を `audit-archive-run.sh` 経由で実行する。audit_log は追記のみで、
+# 前回までに出した最大 id（state.json の lastId）以降の**差分だけ**を JSONL.gz として
+# AUDIT_ARCHIVE_DIR へ追記し、365 日（AUDIT_RETENTION_DAYS）を超えたアーカイブだけを消す
+# （DB の行は消さない）。実行の前後でハッシュ連鎖を検証し、壊れていれば exit 2。
+# 出力は JSON 1 行（archived・lastId・dir・removedOldArchives・retentionDays・checked）。
+# 失敗したら mirai-sf-onfailure@.service でローカル記録（alerts.jsonl＋journal err）。runbook §10
+# 実行元は current ではなく常設のチェックアウト（リリースのデプロイに依存せずアーカイブを続ける）。
+# 有効化は Lead が行う（実機 unit の配備は repo 側の変更と分離する）。
+[Unit]
+Description=Mirai SF daily audit log archive (staging)
+After=network.target
+# 失敗したら mirai-sf-onfailure@.service でローカル記録（alerts.jsonl＋journal err）。runbook §10
+OnFailure=mirai-sf-onfailure@%n.service
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/.nvm/versions/node/v22.22.3/bin:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=MIRAI_SF_ENV_FILE=%h/.config/mirai-sf/preview.conf
+# preview.conf に AUDIT_ARCHIVE_DIR がある場合はそちらが優先される（with-env の仕様）。
+# 実測（2026-12-09）の有効値に合わせて audit-staging を指定する。
+Environment=AUDIT_ARCHIVE_DIR=%h/.local/state/mirai-sf/audit-staging
+WorkingDirectory=%h/Projects/Software-Factory-Project
+ExecStart=/usr/bin/env bash scripts/ops/audit-archive-run.sh
+TimeoutStartSec=600
+SyslogIdentifier=mirai-sf-audit-archive
+StandardOutput=journal
+StandardError=journal
