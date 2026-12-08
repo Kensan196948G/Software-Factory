@@ -19,6 +19,8 @@
  *   MIRAI_SF_SMTP_HOST        SMTP ホスト。未設定なら「設定なし」= 送信せず exit 2。
  *   MIRAI_SF_SMTP_PORT        任意。1〜65535。既定 587。
  *   MIRAI_SF_SMTP_SECURE      任意。true / false。既定 false（STARTTLS を使う）。
+ *   MIRAI_SF_SMTP_REQUIRE_TLS 任意。true / false（1 / 0）。既定 true（STARTTLS を強制する）。
+ *                              平文のテスト用 SMTP にだけ 0 を指定する（本番では既定のまま）。
  *   MIRAI_SF_SMTP_USER        任意。設定するときは PASS も必要（片方だけは設定不正）。
  *   MIRAI_SF_SMTP_PASS        任意。設定するときは USER も必要。
  *
@@ -67,6 +69,7 @@ const USAGE = `使い方: node notify-mail.mjs <unit> <result> <at>
   MIRAI_SF_SMTP_HOST        SMTP ホスト。未設定なら送信しない（exit 2）
   MIRAI_SF_SMTP_PORT        任意。1〜65535（既定 ${DEFAULT_PORT}）
   MIRAI_SF_SMTP_SECURE      任意。true / false（既定 false）
+  MIRAI_SF_SMTP_REQUIRE_TLS 任意。true / false / 1 / 0（既定 true=STARTTLS 強制）
   MIRAI_SF_SMTP_USER / MIRAI_SF_SMTP_PASS 任意（両方そろって初めて使う）
 終了コード: 0=送信 OK / 1=送信失敗 / 2=引数・設定不正（送信しない）`;
 
@@ -161,6 +164,15 @@ function parsePort(raw) {
   return { port };
 }
 
+/** STARTTLS を強制するか（任意）。未設定（空文字を含む）は true（本番の既定）。 */
+function parseRequireTls(raw) {
+  if (raw === undefined || raw === '') return { requireTLS: true };
+  const normalized = raw.toLowerCase();
+  if (normalized === 'true' || normalized === '1') return { requireTLS: true };
+  if (normalized === 'false' || normalized === '0') return { requireTLS: false };
+  return { error: 'MIRAI_SF_SMTP_REQUIRE_TLS は true / false（1 / 0）で指定してください（値は表示しません）' };
+}
+
 /** SMTP の TLS 直結か（任意）。未設定（空文字を含む）は false。 */
 function parseSecure(raw) {
   if (raw === undefined || raw === '') return { secure: false };
@@ -186,6 +198,8 @@ export function parseSmtp(env) {
   if (port.error) return { error: port.error };
   const secure = parseSecure(env.MIRAI_SF_SMTP_SECURE);
   if (secure.error) return { error: secure.error };
+  const requireTls = parseRequireTls(env.MIRAI_SF_SMTP_REQUIRE_TLS);
+  if (requireTls.error) return { error: requireTls.error };
 
   const user = typeof env.MIRAI_SF_SMTP_USER === 'string' && env.MIRAI_SF_SMTP_USER !== '' ? env.MIRAI_SF_SMTP_USER : null;
   const pass = typeof env.MIRAI_SF_SMTP_PASS === 'string' && env.MIRAI_SF_SMTP_PASS !== '' ? env.MIRAI_SF_SMTP_PASS : null;
@@ -198,7 +212,7 @@ export function parseSmtp(env) {
   if (user !== null && CONTROL_PATTERN.test(user)) {
     return { error: 'MIRAI_SF_SMTP_USER に制御文字があります（値は表示しません）' };
   }
-  return { smtp: { host, port: port.port, secure: secure.secure, user, pass } };
+  return { smtp: { host, port: port.port, secure: secure.secure, requireTLS: requireTls.requireTLS, user, pass } };
 }
 
 /** nodemailer に渡すトランスポート設定（テストは createTransport の引数として検証する）。 */
@@ -207,6 +221,7 @@ function transportOptions(smtp) {
     host: smtp.host,
     port: smtp.port,
     secure: smtp.secure,
+    requireTLS: smtp.requireTLS,
     ...(smtp.user !== null ? { auth: { user: smtp.user, pass: smtp.pass } } : {}),
     // 本文が timeout 30 で打ち切るため、その内側で終わるようにする。
     connectionTimeout: 10_000,

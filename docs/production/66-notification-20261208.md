@@ -247,15 +247,16 @@ $ echo $?
 
 ### 8-2. 環境変数（notify.env にだけ書く）
 
-| 変数                        | 必須                 | 値                                                                     |
-| --------------------------- | -------------------- | ---------------------------------------------------------------------- |
-| `MIRAI_SF_NOTIFY_MAIL_TO`   | 必須                 | カンマ区切りのメールアドレス（1〜20 件）。空白は区切りの前後だけ許す。 |
-| `MIRAI_SF_NOTIFY_MAIL_FROM` | 任意                 | 既定 `mirai-sf@localhost`。                                            |
-| `MIRAI_SF_SMTP_HOST`        | 必須（メール送信時） | SMTP ホスト。未設定は「設定なし」= 送信せず exit 2。                   |
-| `MIRAI_SF_SMTP_PORT`        | 任意                 | 1〜65535。既定 587。                                                   |
-| `MIRAI_SF_SMTP_SECURE`      | 任意                 | `true` / `false`。既定 `false`（STARTTLS）。                           |
-| `MIRAI_SF_SMTP_USER`        | 任意                 | 設定するときは `MIRAI_SF_SMTP_PASS` も必要（片方だけは設定不正）。     |
-| `MIRAI_SF_SMTP_PASS`        | 任意                 | 設定するときは `MIRAI_SF_SMTP_USER` も必要。                           |
+| 変数                        | 必須                 | 値                                                                                                         |
+| --------------------------- | -------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `MIRAI_SF_NOTIFY_MAIL_TO`   | 必須                 | カンマ区切りのメールアドレス（1〜20 件）。空白は区切りの前後だけ許す。                                     |
+| `MIRAI_SF_NOTIFY_MAIL_FROM` | 任意                 | 既定 `mirai-sf@localhost`。                                                                                |
+| `MIRAI_SF_SMTP_HOST`        | 必須（メール送信時） | SMTP ホスト。未設定は「設定なし」= 送信せず exit 2。                                                       |
+| `MIRAI_SF_SMTP_PORT`        | 任意                 | 1〜65535。既定 587。                                                                                       |
+| `MIRAI_SF_SMTP_SECURE`      | 任意                 | `true` / `false`。既定 `false`（STARTTLS）。                                                               |
+| `MIRAI_SF_SMTP_REQUIRE_TLS` | 任意                 | `true` / `false`（`1` / `0`）。既定 `true`（STARTTLS を強制）。平文のテスト用 SMTP にだけ `0` を指定する。 |
+| `MIRAI_SF_SMTP_USER`        | 任意                 | 設定するときは `MIRAI_SF_SMTP_PASS` も必要（片方だけは設定不正）。                                         |
+| `MIRAI_SF_SMTP_PASS`        | 任意                 | 設定するときは `MIRAI_SF_SMTP_USER` も必要。                                                               |
 
 ### 8-3. notify.env の設定例
 

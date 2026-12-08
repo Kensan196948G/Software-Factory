@@ -50,6 +50,7 @@ while IFS= read -r line || [ -n "$line" ]; do
   case "$key" in
     MIRAI_SF_NOTIFY_MAIL_TO | MIRAI_SF_NOTIFY_MAIL_FROM) ;;
     MIRAI_SF_SMTP_HOST | MIRAI_SF_SMTP_PORT | MIRAI_SF_SMTP_SECURE) ;;
+    MIRAI_SF_SMTP_REQUIRE_TLS) ;;
     MIRAI_SF_SMTP_USER | MIRAI_SF_SMTP_PASS) ;;
     *) continue ;;
   esac

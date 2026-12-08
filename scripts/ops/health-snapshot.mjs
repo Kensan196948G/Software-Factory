@@ -15,7 +15,18 @@
  *      ファイルは 0600、availability ディレクトリは 0700。シンボリックリンクは追跡しない。
  *   3. --report では、追記済みの記録を環境別に集計する（取得・書込みはしない）。
  *      サンプル数・成功率・連続失敗の最大・最終成功時刻・commit の種類数を出す。
- *      **目標 99.5% との比較は表示のみで、合否は判定しない。**
+ *      既定では**目標 99.5% との比較は表示のみで、合否は判定しない**（judgement=not-made）。
+ *   4. --report --judge では、30 日分のデータが揃っている環境だけ目標 99.5% との合否を出す。
+ *      30 日カバレッジの基準（下の「判定の基準」）を満たさない環境・検証できない環境は
+ *      judgement=insufficient（データ不足は失敗にしない。exit 0）。
+ *      fail が 1 つでもあれば --judge 指定時は exit 1、pass と insufficient だけなら exit 0。
+ *
+ * 判定の基準（--judge。約 30 日ぶんの観測があるかを「日付の数」で確認する）:
+ *   - 期間内に異なる UTC 日付が 30 日以上ある
+ *   - 最古サンプルと最新サンプルの差が 29 日以上（30 日ウィンドウでも端数で不足しないための下限）
+ *   - サンプル数が 30 件以上（最低限。5 分間隔なら 30 日で 8640 件）
+ *   - 不正な行・読めないファイルが無い（検証できないデータでは判定しない）
+ *   成功率の定義は health-snapshot の集計と同じ（HTTP 200 かつ appStatus=ok かつ db.ok≠false）。
  *
  * 何をしないか:
  *   - systemd unit / timer は作らない（deploy/systemd は別担当）。サービス・DB・Cloudflare には触れない。
@@ -49,9 +60,15 @@ const ENV_PATTERN = /^[a-z][a-z0-9-]{1,30}$/;
 const APP_STATUS_PATTERN = /^[a-z][a-z0-9-]{0,20}$/;
 const COMMIT_PATTERN = /^[0-9a-f]{7,40}$/;
 const ERROR_PATTERN = /^[A-Za-z0-9_-]{1,40}$/;
-/** 目標値（07 §4）。表示だけに使い、合否の判定には使わない。 */
+/** 目標値（07 §4）。--judge を指定したときだけ合否に使う（指定なしは表示のみ）。 */
 const TARGET_SUCCESS_RATE = 0.995;
 const AVAILABILITY_DIR = 'availability';
+
+// --judge の 30 日カバレッジ（ヘッダの「判定の基準」と同じ。doc と合わせて更新する）。
+const JUDGE_MIN_DAYS = 30;
+const JUDGE_MIN_DISTINCT_DATES = 30;
+const JUDGE_MIN_SPAN_MS = (JUDGE_MIN_DAYS - 1) * DAY_MS;
+const JUDGE_MIN_SAMPLES = 30;
 
 const ENVIRONMENTS = [
   {
@@ -70,14 +87,18 @@ const ENVIRONMENTS = [
 
 const USAGE = `使い方:
   node scripts/ops/health-snapshot.mjs [--once] [--json] [--dry-run] [--url [ENV=]URL]...
-  node scripts/ops/health-snapshot.mjs --report [--days N] [--json]
+  node scripts/ops/health-snapshot.mjs --report [--days N] [--json] [--judge]
   --once     1 回だけ取得して availability/YYYY-MM.jsonl へ追記する（既定）
   --report   追記した記録を集計する（取得・書込みはしない）
+  --judge    --report で、30 日分のデータが揃った環境だけ目標 99.5% との合否を判定する
+             （30 日未満・検証できないデータは insufficient。fail があれば exit 1）
   --days     --report の期間（既定 30、1〜${MAX_DAYS}）
   --json     JSON だけを stdout へ出す
   --dry-run  取得はするが追記しない
   --url      取得先を差し替える（繰り返し可。ENV= で staging / production を指定。省略時は順に割当て）
-終了コード: 取得=0 記録できた / 1 記録に失敗 / 2 引数不正、--report=0 集計できた / 1 データ不足・不正あり / 2 引数不正`;
+終了コード: 取得=0 記録できた / 1 記録に失敗 / 2 引数不正
+            --report=0 集計できた / 1 データ不足・不正あり / 2 引数不正
+            --report --judge=0 判定できた（pass/insufficient）/ 1 fail がある / 2 引数不正`;
 
 /** URL を検証し、表示用にクエリ・資格情報を落とした形にする。不正なら null。 */
 function sanitizeUrl(value) {
@@ -137,7 +158,7 @@ function resolveTargets(specs) {
 }
 
 function parseArgs(argv) {
-  const options = { mode: 'once', days: 30, json: false, dryRun: false, urlSpecs: [] };
+  const options = { mode: 'once', days: 30, json: false, dryRun: false, judge: false, urlSpecs: [] };
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (arg === '--once') {
@@ -154,6 +175,10 @@ function parseArgs(argv) {
     }
     if (arg === '--dry-run') {
       options.dryRun = true;
+      continue;
+    }
+    if (arg === '--judge') {
+      options.judge = true;
       continue;
     }
     if (arg === '--help' || arg === '-h') return { help: true };
@@ -179,6 +204,9 @@ function parseArgs(argv) {
   if (options.mode === 'report' && options.dryRun) return { error: '--report と --dry-run は同時に指定できません' };
   if (options.mode === 'report' && options.urlSpecs.length > 0) {
     return { error: '--report と --url は同時に指定できません' };
+  }
+  if (options.judge && options.mode !== 'report') {
+    return { error: '--judge は --report と一緒に使います' };
   }
   if (options.mode === 'once') {
     const resolved = resolveTargets(options.urlSpecs);
@@ -581,6 +609,49 @@ function aggregate(records) {
   };
 }
 
+/**
+ * 1 環境分の判定（--judge）。30 日カバレッジとデータの検証状態だけを見る。
+ * 満たさない・検証できない場合は insufficient（データ不足・検証不能を fail にしない）。
+ */
+function judgeEnvironment(read, summary, successRatePercent) {
+  const distinctDates = new Set(read.records.map((record) => record.at.slice(0, 10))).size;
+  if (read.invalidLines > 0 || read.unreadable.length > 0) {
+    return {
+      judgement: 'insufficient',
+      reason: '検証できないデータがあります（不正な行・読めないファイル）',
+      distinctDates,
+      spanDays: null,
+    };
+  }
+  if (summary.firstAt === null || summary.lastAt === null || summary.samples < JUDGE_MIN_SAMPLES) {
+    return {
+      judgement: 'insufficient',
+      reason: `30日分のデータがありません（サンプル ${summary.samples} 件、最低 ${JUDGE_MIN_SAMPLES} 件）`,
+      distinctDates,
+      spanDays: null,
+    };
+  }
+  const firstMs = parseStrictIso(summary.firstAt);
+  const lastMs = parseStrictIso(summary.lastAt);
+  const spanMs = firstMs === null || lastMs === null ? 0 : lastMs - firstMs;
+  const spanDays = round2(spanMs / DAY_MS);
+  if (distinctDates < JUDGE_MIN_DISTINCT_DATES || spanMs < JUDGE_MIN_SPAN_MS) {
+    return {
+      judgement: 'insufficient',
+      reason: `30日分のデータがありません（日付 ${distinctDates} 日 / 期間 ${spanDays} 日）`,
+      distinctDates,
+      spanDays,
+    };
+  }
+  const pass = summary.successRate !== null && summary.successRate >= TARGET_SUCCESS_RATE;
+  return {
+    judgement: pass ? 'pass' : 'fail',
+    reason: `成功率 ${successRatePercent}% は目標 ${(TARGET_SUCCESS_RATE * 100).toFixed(1)}% ${pass ? '以上' : '未満'}`,
+    distinctDates,
+    spanDays,
+  };
+}
+
 function printReportEnvironment(name, environment) {
   console.log(`\n## ${name}（${environment.label}）`);
   console.log(
@@ -589,19 +660,23 @@ function printReportEnvironment(name, environment) {
   console.log(`不正な行    : ${environment.invalidLines}（期間外の記録 ${environment.outsideWindow} 件は数えない）`);
   if (environment.samples === 0) {
     console.log('サンプル    : 0 件（記録がありません）');
+    if (environment.judgement !== 'not-made') console.log(`判定        : ${environment.judgement}（${environment.judgeReason}）`);
     return;
   }
   console.log(`サンプル    : ${environment.samples} 件（${environment.firstAt} → ${environment.lastAt}）`);
   console.log(`成功        : ${environment.successes} 件（${environment.successRatePercent}%）`);
   const difference =
     environment.differencePoints === null ? '-' : `${environment.differencePoints > 0 ? '+' : ''}${environment.differencePoints}`;
+  const differenceNote =
+    environment.judgement === 'not-made' ? '参考。合否は判定しない' : `参考（判定: ${environment.judgement}）`;
   console.log(
-    `目標との差  : ${difference} ポイント（目標 ${environment.successRatePercent === null ? '-' : (TARGET_SUCCESS_RATE * 100).toFixed(1)}%。参考。合否は判定しない）`,
+    `目標との差  : ${difference} ポイント（目標 ${environment.successRatePercent === null ? '-' : (TARGET_SUCCESS_RATE * 100).toFixed(1)}%。${differenceNote}）`,
   );
   console.log(`連続失敗の最大: ${environment.maxConsecutiveFailures} 回`);
   console.log(`最終成功    : ${show(environment.lastSuccessAt)}`);
   console.log(`commit      : ${environment.distinctCommits} 種類`);
   for (const commit of environment.commits) console.log(`  - ${commit.commit}: ${commit.count} 件`);
+  if (environment.judgement !== 'not-made') console.log(`判定        : ${environment.judgement}（${environment.judgeReason}）`);
 }
 
 function runReport(options, now) {
@@ -619,12 +694,28 @@ function runReport(options, now) {
     environments: {},
     reasons: [],
   };
+  const judge = options.judge
+    ? {
+        requested: true,
+        criteria: {
+          minDays: JUDGE_MIN_DAYS,
+          minDistinctDates: JUDGE_MIN_DISTINCT_DATES,
+          minSpanDays: JUDGE_MIN_DAYS - 1,
+          minSamples: JUDGE_MIN_SAMPLES,
+          targetSuccessRate: TARGET_SUCCESS_RATE,
+        },
+        judgement: 'insufficient',
+        environments: {},
+        exitCode: 0,
+      }
+    : null;
+
   for (const environment of ENVIRONMENTS) {
     const read = readAvailability(environment, start, now);
     const summary = aggregate(read.records);
     const successRatePercent = summary.successRate === null ? null : round2(summary.successRate * 100);
     const differencePoints = summary.successRate === null ? null : round2((summary.successRate - TARGET_SUCCESS_RATE) * 100);
-    report.environments[environment.name] = {
+    const environmentReport = {
       label: `${environment.label}/${AVAILABILITY_DIR}`,
       files: read.files,
       invalidLines: read.invalidLines,
@@ -636,6 +727,19 @@ function runReport(options, now) {
       targetSuccessRate: TARGET_SUCCESS_RATE,
       judgement: 'not-made',
     };
+    if (judge !== null) {
+      const judged = judgeEnvironment(read, summary, successRatePercent);
+      environmentReport.judgement = judged.judgement;
+      environmentReport.judgeReason = judged.reason;
+      environmentReport.coverage = { distinctDates: judged.distinctDates, spanDays: judged.spanDays };
+      judge.environments[environment.name] = {
+        label: `${environment.label}/${AVAILABILITY_DIR}`,
+        samples: summary.samples,
+        successRatePercent,
+        ...judged,
+      };
+    }
+    report.environments[environment.name] = environmentReport;
     if (read.invalidLines > 0) {
       report.reasons.push(`${environment.name}: 解釈できない行が ${read.invalidLines} 件あります（内容は出しません）`);
     }
@@ -646,23 +750,44 @@ function runReport(options, now) {
   }
   report.dataStatus = report.reasons.length === 0 ? 'ok' : 'incomplete';
 
+  if (judge !== null) {
+    const states = ENVIRONMENTS.map((environment) => judge.environments[environment.name].judgement);
+    judge.judgement = states.includes('fail') ? 'fail' : states.includes('insufficient') ? 'insufficient' : 'pass';
+    judge.exitCode = judge.judgement === 'fail' ? 1 : 0;
+    report.judgement = judge.judgement;
+    report.judge = judge;
+    report.note =
+      '--judge: 30日分のデータが揃っている環境だけ目標 99.5% との合否を判定する（30日未満・検証できないデータは insufficient。insufficient は失敗にしない）';
+  }
+
   if (options.json) {
     console.log(JSON.stringify(report, null, 2));
   } else {
-    console.log('# /healthz 可用性スナップショットの集計（目標との比較は表示のみ・判定しない）');
+    const modeSuffix =
+      judge !== null ? '（--judge: 30日分のデータがある環境だけ合否判定）' : '（目標との比較は表示のみ・判定しない）';
+    console.log(`# /healthz 可用性スナップショットの集計${modeSuffix}`);
     console.log(`生成        : ${report.generatedAt}`);
     console.log(
       `期間        : ${report.window.start} → ${report.window.until}（直近 ${report.window.days} 日。UTC の月ファイルを読む）`,
     );
     console.log(`成功の定義  : ${report.successDefinition}`);
-    console.log(`参考目標    : ${(TARGET_SUCCESS_RATE * 100).toFixed(1)}%（表示のみ。合否は判定しない）`);
+    const targetNote = judge !== null ? '（--judge により合否を判定）' : '（表示のみ。合否は判定しない）';
+    console.log(`参考目標    : ${(TARGET_SUCCESS_RATE * 100).toFixed(1)}%${targetNote}`);
     console.log(`データ状態  : ${report.dataStatus}`);
     for (const reason of report.reasons) console.log(`  - ${reason}`);
+    if (judge !== null) {
+      console.log('判定モード  : --judge（30日分のデータが揃っている環境だけ pass/fail。それ以外は insufficient）');
+      console.log(`判定        : ${report.judgement}（終了コード ${judge.exitCode}）`);
+      console.log(
+        `判定基準    : 異なる UTC 日付 ${JUDGE_MIN_DISTINCT_DATES} 日以上（最古と最新の差 ${JUDGE_MIN_DAYS - 1} 日以上）・サンプル ${JUDGE_MIN_SAMPLES} 件以上・不正データなし。成功率 ${(TARGET_SUCCESS_RATE * 100).toFixed(1)}% 以上で pass`,
+      );
+    }
     for (const environment of ENVIRONMENTS) {
       printReportEnvironment(environment.name, report.environments[environment.name]);
     }
     console.log(`\n注記: ${report.note}`);
   }
+  if (judge !== null) return judge.judgement === 'fail' ? 1 : 0;
   return report.dataStatus === 'ok' ? 0 : 1;
 }
 
