@@ -1,10 +1,12 @@
 # Staging（sf.mirai-dx-platform.com）の Cloudflare Tunnel。
 # 出典: 実機 ~/.config/systemd/user/mirai-sf-tunnel.service から収載。2026-12-08。
 #       repo 未収載だったため、実機の内容をそのまま写した（値の変更・整形はしていない）。
+#       2026-12-09 に OnFailure を追加した（B6-2。それ以外は実機から収載した内容のまま）。
 # 本番の対は deploy/systemd/mirai-sf-prod-tunnel.service。
-# ・本番の unit には OnFailure=mirai-sf-onfailure@%n.service があるが、この unit は実機の内容を
-#   そのまま収載したため付けていない（Restart=always のため失敗は主に journal と
-#   `systemctl --user --failed` で見る）。OnFailure を足すかは別途判断する。
+# ・OnFailure=mirai-sf-onfailure@%n.service を付けた（本番の unit と対称にするため）。
+#   ただし Restart=always のため、**実行時のクラッシュでは unit が failed にならず OnFailure は
+#   発火しない**。発火するのは起動失敗・start limit 到達などに限られる（通常の再起動・停止は
+#   journal と healthcheck（runbook §7）で見る）。
 # ・ExecStart の --config は実機のパス（/home/kensan/...）。ホストのユーザー名が違う場合は
 #   drop-in（~/.config/systemd/user/mirai-sf-tunnel.service.d/）で差し替える。
 # ・有効化（enable --now）は Lead が行う。実機 unit の配備は repo 側の変更と分離する。
@@ -12,6 +14,9 @@
 Description=Cloudflare Tunnel for sf.mirai-dx-platform.com
 After=network.target mirai-sf-api.service
 Wants=mirai-sf-api.service
+# 失敗したら mirai-sf-onfailure@.service でローカル記録（alerts.jsonl＋journal err）。runbook §10
+# ただし Restart=always のため、実行時クラッシュでは failed にならない（起動失敗・start limit 到達時のみ）
+OnFailure=mirai-sf-onfailure@%n.service
 
 [Service]
 Type=simple

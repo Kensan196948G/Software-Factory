@@ -29,6 +29,7 @@ export interface SmtpSettings {
   host: string;
   port: number;
   secure: boolean;
+  requireTLS: boolean;
   user: string | null;
   pass: string | null;
 }
@@ -50,6 +51,7 @@ export interface SmtpTransportOptions {
   host: string;
   port: number;
   secure: boolean;
+  requireTLS: boolean;
   auth?: { user: string; pass: string | null };
   connectionTimeout: number;
   greetingTimeout: number;

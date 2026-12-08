@@ -178,6 +178,7 @@ describe('notify-mail.mjs（メール送信）', () => {
       host: 'smtp.example.com',
       port: 465,
       secure: true,
+      requireTLS: true,
       auth: { user: SMTP_USER, pass: SECRET },
       connectionTimeout: 10_000,
       greetingTimeout: 10_000,
@@ -322,6 +323,29 @@ describe('notify-mail.mjs（メール送信）', () => {
     }
   });
 
+  it('MIRAI_SF_SMTP_REQUIRE_TLS: 既定は STARTTLS 強制（true）、0/false で無効化、不正は終了コード 2', async () => {
+    const fallback = await runScript(baseEnv({ MIRAI_SF_SMTP_REQUIRE_TLS: undefined }));
+    expect(fallback.code, fallback.out).toBe(EXIT_OK);
+    expect(fallback.capture.options?.requireTLS).toBe(true);
+
+    for (const value of ['0', 'false', 'FALSE']) {
+      const { code, out, capture } = await runScript(baseEnv({ MIRAI_SF_SMTP_REQUIRE_TLS: value }));
+      expect(code, `${value}\n${out}`).toBe(EXIT_OK);
+      expect(capture.options?.requireTLS).toBe(false);
+    }
+    for (const value of ['1', 'true', 'TRUE']) {
+      const { code, out, capture } = await runScript(baseEnv({ MIRAI_SF_SMTP_REQUIRE_TLS: value }));
+      expect(code, `${value}\n${out}`).toBe(EXIT_OK);
+      expect(capture.options?.requireTLS).toBe(true);
+    }
+    for (const value of ['maybe', '2', 'yes']) {
+      const { code, out, created } = await runScript(baseEnv({ MIRAI_SF_SMTP_REQUIRE_TLS: value }));
+      expect(code, `${value}\n${out}`).toBe(EXIT_USAGE);
+      expect(out).toContain('MIRAI_SF_SMTP_REQUIRE_TLS');
+      expect(created).toBe(0);
+    }
+  });
+
   it('引数の個数・形式が不正なら終了コード 2（値を表示しない）', async () => {
     const cases: string[][] = [
       [],
@@ -455,7 +479,7 @@ describe('純粋関数（設定の検証・件名本文）', () => {
     expect(parseSmtp({})).toEqual({ smtp: null });
     expect(parseSmtp({ MIRAI_SF_SMTP_HOST: '  ' })).toEqual({ smtp: null });
     expect(parseSmtp({ MIRAI_SF_SMTP_HOST: 'smtp.example.com' })).toEqual({
-      smtp: { host: 'smtp.example.com', port: 587, secure: false, user: null, pass: null },
+      smtp: { host: 'smtp.example.com', port: 587, secure: false, requireTLS: true, user: null, pass: null },
     });
     expect(
       parseSmtp({
@@ -465,7 +489,7 @@ describe('純粋関数（設定の検証・件名本文）', () => {
         MIRAI_SF_SMTP_USER: 'u',
         MIRAI_SF_SMTP_PASS: 'p',
       }),
-    ).toEqual({ smtp: { host: 'smtp.example.com', port: 25, secure: true, user: 'u', pass: 'p' } });
+    ).toEqual({ smtp: { host: 'smtp.example.com', port: 25, secure: true, requireTLS: true, user: 'u', pass: 'p' } });
   });
 
   it('buildMessage: 件名・本文は unit/result/at だけ（秘密を入れない）', () => {
@@ -519,6 +543,23 @@ describe('notify-mail-run.sh（MIRAI_SF_NOTIFY_CMD のラッパー）', () => {
     expect(out).not.toContain(TO_A);
     expect(out).not.toContain(SMTP_USER);
     expect(out).not.toContain(SECRET);
+  });
+
+  it('notify.env の MIRAI_SF_SMTP_REQUIRE_TLS をスクリプトへ渡す（不正値は exit 2）', async () => {
+    const home = makeHome(
+      [
+        'MIRAI_SF_NOTIFY_MAIL_TO=' + TO_A,
+        'MIRAI_SF_SMTP_HOST=127.0.0.1',
+        'MIRAI_SF_SMTP_PORT=9',
+        'MIRAI_SF_SMTP_REQUIRE_TLS=maybe',
+        '',
+      ].join('\n'),
+    );
+    createdHomes.push(home);
+    const { code, out } = await runWrapper(home);
+    expect(code, out).toBe(EXIT_USAGE);
+    expect(out).toContain('MIRAI_SF_SMTP_REQUIRE_TLS');
+    expect(out).not.toContain('127.0.0.1');
   });
 
   it('notify.env が無ければ終了コード 2 で送信しない', async () => {

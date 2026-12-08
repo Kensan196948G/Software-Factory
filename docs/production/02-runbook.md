@@ -284,7 +284,7 @@ cat ~/.local/state/mirai-sf-prod/healthcheck.json                          # ok=
 
 監視・バックアップ・復元訓練・自動配備の unit が failed になったら、`mirai-sf-onfailure@.service` で記録する（2026-11-05 追加。配置・有効化は Lead が行う）。
 
-- **対象**: `mirai-sf-onfailure@.service` 自身（`OnFailure=` 空）と `mirai-sf-alerts-digest`（自己ループ回避で意図的に無し）は対象外。それ以外の service には `OnFailure=mirai-sf-onfailure@%n.service` がある（`63` §4-2、`deploy/systemd/*.service` が正本）。**例外: Staging の `mirai-sf-tunnel.service` には現時点で無い（unit のコメントどおり別途判断）**。
+- **対象**: `mirai-sf-onfailure@.service` 自身（`OnFailure=` 空）と `mirai-sf-alerts-digest`（自己ループ回避で意図的に無し）は対象外。それ以外の service には `OnFailure=mirai-sf-onfailure@%n.service` がある（`63` §4-2、`deploy/systemd/*.service` が正本）。Staging の `mirai-sf-tunnel.service` にも付けた（2026-12-09、本番と対称にするため。実機への配備は Lead）。ただし `Restart=always` のため、**実行時のクラッシュでは unit が failed にならず OnFailure は発火しない**（起動失敗・start limit 到達などに限る。通常の再起動・停止は journal と healthcheck（§7）で見る）。
 - **既定の通知先はローカル記録だけ**（外部へは勝手に送らない）:
   1. `~/.local/state/mirai-sf/alerts.jsonl` へ 1 行追記（`{"at","unit","result"}` のみ。0600。秘密は書かない）
   2. journal へ priority=err で 1 行（`journalctl --user -p err -t mirai-sf-onfailure`）
