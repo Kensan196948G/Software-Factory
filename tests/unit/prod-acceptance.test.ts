@@ -3,9 +3,17 @@
  * 判定は純関数 evaluateAcceptance に集約しているので、事実の組合せで固定する。
  */
 import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { evaluateAcceptance, formatChecks, parseArgs, type AcceptanceFacts } from '../../scripts/ops/prod-acceptance.js';
+import {
+  evaluateAcceptance,
+  formatChecks,
+  parseArgs,
+  waitForHealthCommit,
+  type AcceptanceFacts,
+} from '../../scripts/ops/prod-acceptance.js';
 
 const SHA = 'a'.repeat(40);
 
@@ -119,7 +127,6 @@ describe('evaluateAcceptance', () => {
     expect(report.checks.find((c) => c.name.startsWith('R2:'))?.ok).toBe(false);
   });
 
-
   it('auth 状態が未取得（null）なら FAIL（誤って PASS にしない）', () => {
     const facts = goodFacts();
     facts.healthcheck = {
@@ -192,17 +199,23 @@ describe('parseArgs', () => {
       stateDir: undefined,
       expectedEnvironment: 'production',
       skipOffsite: false,
+      waitHealthcheckSeconds: 0,
     });
   });
 
   it('Staging 向けのフラグを解釈する', () => {
     const args = parseArgs([
       SHA,
-      '--base-url', 'http://127.0.0.1:8782',
-      '--db', 'mirai_sf',
-      '--unit', 'mirai-sf-api.service',
-      '--state-dir', '/tmp/state',
-      '--expect-environment', 'staging',
+      '--base-url',
+      'http://127.0.0.1:8782',
+      '--db',
+      'mirai_sf',
+      '--unit',
+      'mirai-sf-api.service',
+      '--state-dir',
+      '/tmp/state',
+      '--expect-environment',
+      'staging',
       '--skip-offsite',
       '--json',
     ]);
@@ -249,6 +262,16 @@ describe('parseArgs', () => {
   it('--expect-environment は APP_ENV の集合に限定', () => {
     expect(() => parseArgs([SHA, '--expect-environment', 'foo'])).toThrow(/いずれか/);
   });
+
+  it('--wait-healthcheck は 0〜3600 の整数（秒）だけを受け付ける', () => {
+    expect(parseArgs([SHA])).toMatchObject({ waitHealthcheckSeconds: 0 });
+    expect(parseArgs([SHA, '--wait-healthcheck', '360'])).toMatchObject({ waitHealthcheckSeconds: 360 });
+    expect(parseArgs([SHA, '--wait-healthcheck', '0'])).toMatchObject({ waitHealthcheckSeconds: 0 });
+    for (const value of ['abc', '-1', '3601', '1.5']) {
+      expect(() => parseArgs([SHA, '--wait-healthcheck', value]), value).toThrow(/--wait-healthcheck/);
+    }
+    expect(() => parseArgs([SHA, '--wait-healthcheck'])).toThrow(/値がありません/);
+  });
 });
 
 describe('skipOffsite', () => {
@@ -275,11 +298,119 @@ describe('formatChecks', () => {
   it('PASS/FAIL と詳細を人が読める形で返す', () => {
     const ok = formatChecks(evaluateAcceptance(goodFacts()));
     expect(ok.split('\n')[0]).toBe('受入: PASS');
-    expect(ok.split('\n').slice(1).every((l) => l.startsWith('PASS  '))).toBe(true);
+    expect(
+      ok
+        .split('\n')
+        .slice(1)
+        .every((l) => l.startsWith('PASS  ')),
+    ).toBe(true);
 
     const ng = formatChecks(evaluateAcceptance(goodFacts({ fiveXxCount: 1 })));
     expect(ng.split('\n')[0]).toBe('受入: FAIL');
     expect(ng.split('\n').some((l) => l.startsWith('FAIL  '))).toBe(true);
+  });
+});
+
+describe('waitForHealthCommit（B7-3）', () => {
+  /** 一時ディレクトリに healthcheck.json を書く。 */
+  function withStateFile(content: string | null, run: (path: string) => Promise<void>): Promise<void> {
+    const dir = mkdtempSync(join(tmpdir(), 'mirai-sf-wait-'));
+    const path = join(dir, 'healthcheck.json');
+    if (content !== null) writeFileSync(path, content);
+    return run(path).finally(() => rmSync(dir, { recursive: true, force: true }));
+  }
+
+  it('一致していれば待たずに即終了する', async () => {
+    await withStateFile(JSON.stringify({ healthCommit: SHA }), async (path) => {
+      let sleeps = 0;
+      const result = await waitForHealthCommit(path, SHA, 60_000, {
+        now: () => 0,
+        sleep: async () => {
+          sleeps += 1;
+        },
+      });
+      expect(result).toMatchObject({ matched: true, attempts: 1, waitedMs: 0, lastState: 'ok', lastCommit: SHA });
+      expect(sleeps).toBe(0);
+    });
+  });
+
+  it('不一致のあと一致したら、その時点で待機を終える（15 秒間隔）', async () => {
+    await withStateFile(JSON.stringify({ healthCommit: 'b'.repeat(40) }), async (path) => {
+      let clock = 0;
+      const sleeps: number[] = [];
+      const result = await waitForHealthCommit(path, SHA, 60_000, {
+        now: () => clock,
+        sleep: async (ms) => {
+          sleeps.push(ms);
+          clock += ms;
+          writeFileSync(path, JSON.stringify({ healthCommit: SHA }));
+        },
+      });
+      expect(result).toMatchObject({ matched: true, attempts: 2, waitedMs: 15_000, lastState: 'ok' });
+      expect(sleeps).toEqual([15_000]);
+    });
+  });
+
+  it('一致しなければ上限で打ち切り、例外にせず結果を返す', async () => {
+    await withStateFile(JSON.stringify({ healthCommit: 'b'.repeat(40) }), async (path) => {
+      let clock = 0;
+      const result = await waitForHealthCommit(path, SHA, 45_000, {
+        now: () => clock,
+        sleep: async (ms) => {
+          clock += ms;
+        },
+      });
+      expect(result).toMatchObject({
+        matched: false,
+        attempts: 4,
+        waitedMs: 45_000,
+        lastState: 'ok',
+        lastCommit: 'b'.repeat(40),
+      });
+    });
+  });
+
+  it('ファイルが無い・不正な JSON のときも待ち続け、上限で結果を返す', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'mirai-sf-wait-'));
+    try {
+      const missing = join(dir, 'missing.json');
+      let clock = 0;
+      const missingResult = await waitForHealthCommit(missing, SHA, 30_000, {
+        now: () => clock,
+        sleep: async (ms) => {
+          clock += ms;
+        },
+      });
+      expect(missingResult).toMatchObject({ matched: false, lastState: 'missing', lastCommit: null });
+      expect(missingResult.waitedMs).toBe(30_000);
+
+      const invalid = join(dir, 'invalid.json');
+      writeFileSync(invalid, '{not json');
+      clock = 0;
+      const invalidResult = await waitForHealthCommit(invalid, SHA, 30_000, {
+        now: () => clock,
+        sleep: async (ms) => {
+          clock += ms;
+        },
+      });
+      expect(invalidResult).toMatchObject({ matched: false, lastState: 'invalid', lastCommit: null });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('上限 0 秒なら 1 回だけ確認して待たない', async () => {
+    await withStateFile(JSON.stringify({ healthCommit: 'b'.repeat(40) }), async (path) => {
+      let sleeps = 0;
+      const result = await waitForHealthCommit(path, SHA, 0, {
+        now: () => 0,
+        sleep: async () => {
+          sleeps += 1;
+        },
+      });
+      expect(result).toMatchObject({ matched: false, attempts: 1, waitedMs: 0, lastState: 'ok' });
+      expect(sleeps).toBe(0);
+    });
   });
 });
 
@@ -297,10 +428,12 @@ describe('CLI（scripts/ops/prod-acceptance.ts）', () => {
     }
   }
 
-  it('--help は exit 0', () => {
+  it('--help は exit 0。--wait-healthcheck の案内（360 秒）を含む', () => {
     const res = run(['--help']);
     expect(res.status).toBe(0);
     expect(res.stdout).toContain('使い方');
+    expect(res.stdout).toContain('--wait-healthcheck');
+    expect(res.stdout).toContain('360');
   });
 
   it('SHA が無ければ exit 2', () => {

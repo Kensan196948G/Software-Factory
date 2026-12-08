@@ -15,6 +15,12 @@
  *
  * 終了コード: 0=全 PASS / 1=FAIL あり / 2=引数不正
  * 秘密・個人情報・接続文字列は出力しない（commit・件数・時刻だけ）。
+ *
+ * デプロイ直後の注意:
+ *   healthcheck（5 分間隔の timer）はデプロイ後しばらく旧 commit を指すことがある。
+ *   `--wait-healthcheck 360` を付けると、評価の前に healthcheck.json の `healthCommit` が
+ *   対象 SHA と一致するまで 15 秒間隔で待つ（上限は指定秒）。タイムアウトした場合は
+ *   従来どおり評価を続け、FAIL として表示する（待機結果も表示する。挙動は隠さない）。
  */
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
@@ -30,11 +36,17 @@ export const USAGE = [
   '  --state-dir <dir>           healthcheck.json と backups のあるディレクトリ（既定: ~/.local/state/mirai-sf-prod）',
   '  --expect-environment <name> 期待する environment（既定: production。Staging では staging）',
   '  --skip-offsite             R2 送信対象でない環境でオフサイト検査を省略する',
+  '  --wait-healthcheck <seconds> 評価前に healthcheck.json の healthCommit が対象 SHA になるまで待つ（既定 0）',
+  '                              デプロイ直後は healthcheck が 5 分間隔のため、--wait-healthcheck 360 を付けると安定する',
   '  --json                     機械可読の JSON で出力する',
 ].join('\n');
 
 /** healthcheck の状態ファイルがこの分数より古ければ FAIL（timer は 5 分間隔）。 */
 export const HEALTHCHECK_MAX_AGE_MINUTES = 20;
+
+/** --wait-healthcheck の待機間隔と上限（秒）。 */
+export const HEALTHCHECK_WAIT_INTERVAL_MS = 15_000;
+export const MAX_WAIT_HEALTHCHECK_SECONDS = 3600;
 
 export interface CheckResult {
   name: string;
@@ -136,11 +148,7 @@ export function evaluateAcceptance(facts: AcceptanceFacts): { ok: boolean; check
     hc === null ? '状態ファイルが無い' : `auth=${short(hc.authStatus)}（未取得なら FAIL）`,
   );
   const authWarning = hc?.warnings.find((w) => w.includes('auth')) ?? null;
-  add(
-    'healthcheck: auth 関連の警告が無い',
-    authWarning === null,
-    authWarning ?? 'なし',
-  );
+  add('healthcheck: auth 関連の警告が無い', authWarning === null, authWarning ?? 'なし');
   const checkedAt = hc?.checkedAt ? Date.parse(hc.checkedAt) : NaN;
   const ageMin = Number.isNaN(checkedAt) ? null : Math.round(((Date.now() - checkedAt) / 60000) * 10) / 10;
   add(
@@ -151,7 +159,9 @@ export function evaluateAcceptance(facts: AcceptanceFacts): { ok: boolean; check
   add(
     'DB: READ ONLY で件数を取得できる',
     facts.db !== null,
-    facts.db === null ? `取得できません（${facts.dbError ?? '原因不明'}）` : `app_user=${facts.db.appUser} audit_log=${facts.db.auditLog} migration=${facts.db.migration}`,
+    facts.db === null
+      ? `取得できません（${facts.dbError ?? '原因不明'}）`
+      : `app_user=${facts.db.appUser} audit_log=${facts.db.auditLog} migration=${facts.db.migration}`,
   );
 
   if (facts.skipOffsite) {
@@ -160,9 +170,7 @@ export function evaluateAcceptance(facts: AcceptanceFacts): { ok: boolean; check
     add(
       'R2: 直近世代の r2.json と size/SHA-256 が一致',
       facts.offsite.ok,
-      facts.offsite.ok
-        ? `最新の記録 ${facts.offsite.newestAgeMinutes ?? '-'} 分前`
-        : facts.offsite.problems.join(' / ') || 'NG',
+      facts.offsite.ok ? `最新の記録 ${facts.offsite.newestAgeMinutes ?? '-'} 分前` : facts.offsite.problems.join(' / ') || 'NG',
     );
   }
 
@@ -197,7 +205,11 @@ function httpGet(url: string, timeoutMs: number): { status: number; body: unknow
   } catch (err) {
     // curl のエラー文字列は URL（資格情報を含み得る）を保持するため、固定文言だけを返す。
     const code = (err as { status?: number }).status;
-    return { status: 0, body: null, error: code === undefined ? '取得できませんでした' : `取得できませんでした（curl exit=${code}）` };
+    return {
+      status: 0,
+      body: null,
+      error: code === undefined ? '取得できませんでした' : `取得できませんでした（curl exit=${code}）`,
+    };
   }
 }
 
@@ -276,6 +288,79 @@ function readHealthcheck(stateDir: string): AcceptanceFacts['healthcheck'] {
   }
 }
 
+/** 状態ディレクトリの既定値を解決する（--state-dir > env > ~/.local/state/mirai-sf-prod）。 */
+export function resolveStateDir(stateDir?: string): string {
+  return stateDir ?? process.env.MIRAI_SF_PROD_STATE_DIR ?? join(homedir(), '.local/state/mirai-sf-prod');
+}
+
+export interface HealthCommitRead {
+  state: 'ok' | 'missing' | 'invalid';
+  commit: string | null;
+}
+
+/** healthcheck.json から healthCommit だけを読む（無い・壊れているは state で表す）。 */
+export function readHealthCommit(statePath: string): HealthCommitRead {
+  if (!existsSync(statePath)) return { state: 'missing', commit: null };
+  try {
+    const data = JSON.parse(readFileSync(statePath, 'utf8')) as Record<string, unknown>;
+    return { state: 'ok', commit: typeof data.healthCommit === 'string' ? data.healthCommit : null };
+  } catch {
+    return { state: 'invalid', commit: null };
+  }
+}
+
+export interface HealthCommitWaitResult {
+  matched: boolean;
+  attempts: number;
+  waitedMs: number;
+  lastState: HealthCommitRead['state'];
+  lastCommit: string | null;
+}
+
+export interface HealthCommitWaitOptions {
+  intervalMs?: number;
+  /** テスト注入用（既定は実時間の setTimeout）。 */
+  sleep?: (ms: number) => Promise<void>;
+  /** テスト注入用（既定は Date.now）。 */
+  now?: () => number;
+}
+
+/**
+ * healthcheck.json の healthCommit が対象 SHA と一致するまで待つ（B7-3）。
+ * 待機間隔は既定 15 秒。上限 timeoutMs に達したら例外にせず結果を返す（呼び出し側が評価を続ける）。
+ * 一致した場合も、待機の試行回数と経過時間を返す（挙動を隠さない）。
+ */
+export async function waitForHealthCommit(
+  statePath: string,
+  sha: string,
+  timeoutMs: number,
+  options: HealthCommitWaitOptions = {},
+): Promise<HealthCommitWaitResult> {
+  const intervalMs = Math.max(1, options.intervalMs ?? HEALTHCHECK_WAIT_INTERVAL_MS);
+  const sleep = options.sleep ?? ((ms: number) => new Promise<void>((done) => setTimeout(done, ms)));
+  const now = options.now ?? (() => Date.now());
+  const start = now();
+  let attempts = 0;
+  for (;;) {
+    attempts += 1;
+    const current = readHealthCommit(statePath);
+    if (current.state === 'ok' && current.commit === sha) {
+      return {
+        matched: true,
+        attempts,
+        waitedMs: Math.max(0, now() - start),
+        lastState: 'ok',
+        lastCommit: current.commit,
+      };
+    }
+    const elapsed = Math.max(0, now() - start);
+    if (elapsed >= timeoutMs) {
+      return { matched: false, attempts, waitedMs: elapsed, lastState: current.state, lastCommit: current.commit };
+    }
+    await sleep(Math.min(intervalMs, timeoutMs - elapsed));
+  }
+}
+
 export interface CollectOptions {
   baseUrl?: string;
   stateDir?: string;
@@ -289,7 +374,7 @@ export interface CollectOptions {
 /** 実環境から事実を集める（読み取りのみ）。 */
 export function collectFacts(expectedSha: string, options: CollectOptions = {}): AcceptanceFacts {
   const baseUrl = options.baseUrl ?? process.env.MIRAI_SF_PROD_BASE_URL ?? 'http://127.0.0.1:8783';
-  const stateDir = options.stateDir ?? process.env.MIRAI_SF_PROD_STATE_DIR ?? join(homedir(), '.local/state/mirai-sf-prod');
+  const stateDir = resolveStateDir(options.stateDir);
   const backupDir = options.backupDir ?? join(stateDir, 'backups');
   const db = options.db ?? process.env.MIRAI_SF_PROD_DB ?? 'mirai_sf_prod';
   const unit = options.unit ?? process.env.MIRAI_SF_PROD_UNIT ?? 'mirai-sf-prod-api.service';
@@ -328,8 +413,7 @@ export function collectFacts(expectedSha: string, options: CollectOptions = {}):
   };
 }
 
-const invokedDirectly =
-  process.argv[1] !== undefined && import.meta.url === `file://${resolve(process.argv[1])}`;
+const invokedDirectly = process.argv[1] !== undefined && import.meta.url === `file://${resolve(process.argv[1])}`;
 export interface CliArgs {
   sha: string;
   json: boolean;
@@ -339,13 +423,15 @@ export interface CliArgs {
   stateDir?: string;
   expectedEnvironment: string;
   skipOffsite: boolean;
+  /** 評価前に healthCommit の一致を待つ秒数（0=待たない）。 */
+  waitHealthcheckSeconds: number;
 }
 
 /** CLI 引数を解釈する（純関数。テスト対象）。 */
 export function parseArgs(argv: string[]): CliArgs | { help: true } {
   const values = new Map<string, string>();
   const flags = new Set<string>();
-  const takesValue = new Set(['--base-url', '--db', '--unit', '--state-dir', '--expect-environment']);
+  const takesValue = new Set(['--base-url', '--db', '--unit', '--state-dir', '--expect-environment', '--wait-healthcheck']);
   const knownFlags = new Set(['--json', '--skip-offsite']);
   let sha = '';
   for (let i = 0; i < argv.length; i += 1) {
@@ -399,6 +485,14 @@ export function parseArgs(argv: string[]): CliArgs | { help: true } {
   if (unit !== undefined && !/^[A-Za-z0-9@._:-]{1,128}$/.test(unit)) {
     throw new Error('--unit の形式が不正です');
   }
+  const waitRaw = values.get('--wait-healthcheck');
+  let waitHealthcheckSeconds = 0;
+  if (waitRaw !== undefined) {
+    if (!/^[0-9]{1,4}$/.test(waitRaw) || Number(waitRaw) > MAX_WAIT_HEALTHCHECK_SECONDS) {
+      throw new Error(`--wait-healthcheck は 0〜${MAX_WAIT_HEALTHCHECK_SECONDS} の整数（秒）で指定してください`);
+    }
+    waitHealthcheckSeconds = Number(waitRaw);
+  }
   const skipOffsite = flags.has('--skip-offsite');
   // 本番で R2 検査を落とさない（誤用で受入が緩むのを防ぐ）。
   if (skipOffsite && expectedEnvironment === 'production') {
@@ -413,10 +507,11 @@ export function parseArgs(argv: string[]): CliArgs | { help: true } {
     stateDir: values.get('--state-dir'),
     expectedEnvironment,
     skipOffsite,
+    waitHealthcheckSeconds,
   };
 }
 
-if (invokedDirectly) {
+async function runCli(): Promise<void> {
   let args: CliArgs;
   try {
     const parsed = parseArgs(process.argv.slice(2));
@@ -439,6 +534,30 @@ if (invokedDirectly) {
       process.exit(2);
     }
   }
+
+  // デプロイ直後は healthcheck（5 分間隔の timer）が旧 commit のままのことがある。
+  // 指定時だけ、評価の前に healthCommit が対象 SHA になるまで待つ（タイムアウトしても評価は続ける）。
+  let waitHealthcheck: Record<string, unknown> | null = null;
+  if (args.waitHealthcheckSeconds > 0) {
+    const stateDir = resolveStateDir(args.stateDir);
+    const wait = await waitForHealthCommit(join(stateDir, 'healthcheck.json'), sha, args.waitHealthcheckSeconds * 1000);
+    const waitedSeconds = Math.round((wait.waitedMs / 1000) * 10) / 10;
+    waitHealthcheck = {
+      requestedSeconds: args.waitHealthcheckSeconds,
+      matched: wait.matched,
+      attempts: wait.attempts,
+      waitedSeconds,
+      lastState: wait.lastState,
+    };
+    if (!args.json) {
+      process.stdout.write(
+        wait.matched
+          ? `healthCommit の待機: 一致（${wait.attempts} 回・${waitedSeconds} 秒）\n`
+          : `healthCommit の待機: タイムアウト（${wait.attempts} 回・${waitedSeconds} 秒・最後の状態=${wait.lastState}）。評価を続行します\n`,
+      );
+    }
+  }
+
   try {
     const facts = collectFacts(sha, {
       baseUrl: args.baseUrl,
@@ -454,6 +573,7 @@ if (invokedDirectly) {
         expectedSha: facts.expectedSha,
         expectedEnvironment: facts.expectedEnvironment,
         skipOffsite: facts.skipOffsite,
+        ...(waitHealthcheck !== null ? { waitHealthcheck } : {}),
         healthz: {
           httpStatus: facts.healthz.httpStatus,
           status: facts.healthz.body?.status ?? null,
@@ -486,4 +606,11 @@ if (invokedDirectly) {
     process.stderr.write(`想定外の失敗: ${(err as Error).message}\n`);
     process.exit(1);
   }
+}
+
+if (invokedDirectly) {
+  runCli().catch((err) => {
+    process.stderr.write(`想定外の失敗: ${(err as Error).message}\n`);
+    process.exit(1);
+  });
 }
