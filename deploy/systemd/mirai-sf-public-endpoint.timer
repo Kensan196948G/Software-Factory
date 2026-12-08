@@ -1,0 +1,15 @@
+# 外部外形監視を毎日 06:45 JST に実行する（B3-6）。
+# Persistent=true で停止・サスペンド中の回を再開後に 1 回だけ補う。
+# 06:45 は他の定期ジョブ（07:00 alerts-digest、07:30 SLO レポート、08:35 本番日次保守）と重ならない時刻。
+# 有効化は Lead が行う（実機 unit の配備は repo 側の変更と分離する）。
+[Unit]
+Description=Daily public endpoint check for Mirai SF (06:45 JST)
+
+[Timer]
+OnCalendar=*-*-* 06:45:00 Asia/Tokyo
+AccuracySec=1min
+Persistent=true
+Unit=mirai-sf-public-endpoint.service
+
+[Install]
+WantedBy=timers.target
