@@ -41,7 +41,8 @@ const DEFAULT_DOCS_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '../..
 const INDEX_FILE = 'README.md';
 const TITLE = '本番ドキュメント索引（docs/production）';
 // 生成の注記。索引を作り直したときにここだけを更新する（--check の比較対象でもある）。
-const GENERATED_NOTE = '生成: 2026-12-08（バッチ4）。`docs/production/*.md` の見出しから自動生成。';
+const GENERATED_NOTE =
+  '生成: `docs/production/*.md` の H1 見出しから自動生成（手編集しない。再生成は `node scripts/ops/gen-docs-index.mjs`）。';
 const READ_FIRST_NOTE = 'まず読む: 下の「主要文書」→ 必要に応じて「全記録」。';
 const NO_HEADING = '（H1 見出しなし）';
 

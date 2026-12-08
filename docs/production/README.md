@@ -1,6 +1,6 @@
 # 本番ドキュメント索引（docs/production）
 
-- 生成: 2026-12-08（バッチ4）。`docs/production/*.md` の見出しから自動生成。2026-12-08 に `78` を追記。
+- 生成: `docs/production/*.md` の H1 見出しから自動生成（手編集しない。再生成は `node scripts/ops/gen-docs-index.mjs`）。
 - まず読む: 下の「主要文書」→ 必要に応じて「全記録」。
 
 ## 主要文書
@@ -8,7 +8,7 @@
 - [00-adr.md](00-adr.md) — 本番基盤 ADR（Production Architecture Decision Record）
 - [02-runbook.md](02-runbook.md) — 本番（Production）運用手順
 - [07-slo-and-measurement.md](07-slo-and-measurement.md) — SLO と計測（Q-12 数値目標）
-- [26-release-status.md](26-release-status.md) — 本番の状態・承認・用語の正本（2026-11-09 作成、2026-12-08 更新）
+- [26-release-status.md](26-release-status.md) — 本番の状態・承認・用語の正本（2026-11-09）
 - [62-production-hardening-baseline-20261207.md](62-production-hardening-baseline-20261207.md) — 本番構築ハードニング 基準実測（2026-12-07）
 - [64-production-hardening-result-20261207.md](64-production-hardening-result-20261207.md) — 本番ハードニング 10ステップ 実施記録（2026-12-07）
 - [70-batch2-result-20261208.md](70-batch2-result-20261208.md) — バッチ2 実施記録（2026-12-08 / 再起動監視・通知・SLO日次レポート・受入半自動化・依存更新・監査CI）
@@ -84,4 +84,5 @@
 - [74-batch4-ops-20261208.md](74-batch4-ops-20261208.md) — バッチ4 運用整備（SLO 保持の実削除確認・public-endpoint 記録の月次ローテーション）2026-12-08
 - [74-business-acceptance-checklist-20261208.md](74-business-acceptance-checklist-20261208.md) — 本番 業務受入 チェックリスト（2026-12-08）
 - [75-gate-application-draft-20261208.md](75-gate-application-draft-20261208.md) — 品質門禁 申請・承認ドラフト（2026-12-08 18:45 JST）
+- [77-batch5-ops-20261208.md](77-batch5-ops-20261208.md) — バッチ5 運用整備（RTO 訓練の週次 timer・public-endpoint の実削除確認・runbook 更新）2026-12-08
 - [78-docs-consistency-20261208.md](78-docs-consistency-20261208.md) — ドキュメント整合の監査（2026-12-08）
