@@ -174,7 +174,8 @@ rto_main() {
   [[ -d "$backup_dir" ]] || rto_fail_stage "バックアップの保存先がありません"
   if [[ "$source_kind" == r2 ]]; then
     local marker="" marker_fields
-    marker="$(find "$backup_dir" -maxdepth 1 -type f -name '*.dump.r2.json' -printf '%T@ %p\n' 2>/dev/null | sort -rn | head -n 1 | cut -d' ' -f2-)"
+    # `head` は上流が SIGPIPE で落ちる（pipefail で 141 になる）。全件読む sed で先頭を取る。
+    marker="$(find "$backup_dir" -maxdepth 1 -type f -name '*.dump.r2.json' -printf '%T@ %p\n' 2>/dev/null | sort -rn | sed -n '1p' | cut -d' ' -f2-)"
     [[ -n "$marker" ]] || rto_fail_stage "R2 へ送った記録（*.dump.r2.json）がありません（--local でローカル dump を使えます）"
     marker_fields="$(node -e '
       const m = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
