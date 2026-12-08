@@ -13,6 +13,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 const SCRIPT = resolve('scripts/ops/health-snapshot.mjs');
 const COMMIT_A = 'a'.repeat(40);
 const COMMIT_B = 'b'.repeat(40);
+const DAY = 24 * 60 * 60 * 1000;
 
 type Mode = 'ok' | 'error503' | 'invalid' | 'weird';
 let server: Server;
@@ -78,7 +79,31 @@ function recordAt(at: string, overrides: Record<string, unknown> = {}) {
 function writeRecords(environment: 'staging' | 'production', lines: string[]) {
   const dir = availabilityDir(environment);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
-  writeFileSync(join(dir, `${currentMonth()}.jsonl`), `${lines.join('\n')}\n`, { mode: 0o600 });
+  // 記録の at（UTC）の月ごとにファイルを書く（30 日分は月をまたぐため）。
+  // 実在する ISO 8601（toISOString と往復一致）だけを月分けに使い、不正な行は当月へ置く
+  // （当月へ置けば集計で不正行として数えられる）。
+  const monthOf = (line: string): string | null => {
+    try {
+      const parsed = JSON.parse(line);
+      if (parsed === null || typeof parsed !== 'object' || typeof parsed.at !== 'string') return null;
+      const ms = Date.parse(parsed.at);
+      if (Number.isNaN(ms)) return null;
+      if (new Date(ms).toISOString() !== parsed.at) return null;
+      return parsed.at.slice(0, 7);
+    } catch {
+      return null;
+    }
+  };
+  const byMonth = new Map<string, string[]>();
+  for (const line of lines) {
+    const month = monthOf(line) ?? currentMonth();
+    const group = byMonth.get(month) ?? [];
+    group.push(line);
+    byMonth.set(month, group);
+  }
+  for (const [month, group] of byMonth) {
+    writeFileSync(join(dir, `${month}.jsonl`), `${group.join('\n')}\n`, { mode: 0o600 });
+  }
 }
 
 /** 一時的に listen して閉じたポート（接続拒否の再現用）。 */
@@ -316,5 +341,112 @@ describe('health-snapshot.mjs', () => {
       expect(out).not.toContain('should-not-appear');
       expect(out).not.toContain('unknown-option');
     }
+  });
+});
+
+// --- B6-5: --report --judge（30日カバレッジの判定） ---
+
+/** 直近 days 日ぶんの 1 日 1 サンプル（UTC 日付が 30 日以上あるデータを作る）。failures 件だけ失敗にする。 */
+function dailyRecords(days: number, env: 'staging' | 'production', failures = 0): string[] {
+  const now = Date.now();
+  return Array.from({ length: days }, (_, index) => {
+    const at = new Date(now - index * DAY).toISOString();
+    if (index > 0 && index <= failures) {
+      return recordAt(at, { env, httpStatus: 500, appStatus: 'error', dbOk: false });
+    }
+    return recordAt(at, { env });
+  });
+}
+
+describe('health-snapshot.mjs --report --judge（B6-5）', () => {
+  it('--judge なしは従来どおり判定しない（judgement=not-made・judge キーなし）', async () => {
+    writeRecords('staging', dailyRecords(31, 'staging'));
+    writeRecords('production', dailyRecords(31, 'production'));
+    const { code, json, out } = await run(['--report', '--days', '31', '--json']);
+    expect(code, out).toBe(0);
+    expect(json.judgement).toBe('not-made');
+    expect(json).not.toHaveProperty('judge');
+    for (const environment of ['staging', 'production'] as const) {
+      expect(json.environments[environment].judgement).toBe('not-made');
+      expect(json.environments[environment]).not.toHaveProperty('judgeReason');
+      expect(json.environments[environment]).not.toHaveProperty('coverage');
+    }
+    const text = await run(['--report', '--days', '31']);
+    expect(text.out).toContain('合否は判定しない');
+    expect(text.out).not.toContain('判定モード');
+  });
+
+  it('30日未満は insufficient・exit 0（データ不足を失敗にしない）', async () => {
+    writeRecords('staging', dailyRecords(11, 'staging'));
+    writeRecords('production', dailyRecords(5, 'production'));
+    const { code, json, out } = await run(['--report', '--days', '30', '--judge', '--json']);
+    expect(code, out).toBe(0);
+    expect(json.judgement).toBe('insufficient');
+    expect(json.judge).toMatchObject({
+      requested: true,
+      judgement: 'insufficient',
+      exitCode: 0,
+      criteria: { minDays: 30, minDistinctDates: 30, minSpanDays: 29, minSamples: 30, targetSuccessRate: 0.995 },
+    });
+    expect(json.judge.environments.staging.judgement).toBe('insufficient');
+    expect(json.environments.staging.judgement).toBe('insufficient');
+    expect(json.environments.staging.judgeReason).toContain('30日分のデータがありません');
+    // サンプルはある（データ状態は ok）。30 日分に満たないだけなので --judge は失敗にしない
+    expect(json.dataStatus).toBe('ok');
+    const text = await run(['--report', '--days', '30', '--judge']);
+    expect(text.code, text.out).toBe(0);
+    expect(text.out).toContain('判定モード  : --judge');
+    expect(text.out).toContain('判定        : insufficient（終了コード 0）');
+  });
+
+  it('30日分（30日付）が揃い成功率 99.5% 以上なら pass・exit 0', async () => {
+    writeRecords('staging', dailyRecords(30, 'staging'));
+    writeRecords('production', dailyRecords(30, 'production'));
+    const { code, json, out } = await run(['--report', '--days', '30', '--judge', '--json']);
+    expect(code, out).toBe(0);
+    expect(json.judgement).toBe('pass');
+    expect(json.judge.judgement).toBe('pass');
+    expect(json.judge.exitCode).toBe(0);
+    expect(json.judge.environments.staging).toMatchObject({ judgement: 'pass', samples: 30, distinctDates: 30 });
+    expect(json.judge.environments.staging.spanDays).toBeGreaterThanOrEqual(29);
+    expect(json.environments.staging.judgement).toBe('pass');
+    const text = await run(['--report', '--days', '30', '--judge']);
+    expect(text.out).toContain('判定        : pass（終了コード 0）');
+    expect(text.out).toContain('成功率 100% は目標 99.5% 以上');
+  });
+
+  it('成功率が目標未満なら fail・exit 1（--judge 指定時だけ）', async () => {
+    // staging は 30 日中 2 回失敗（28/30 = 93.33% < 99.5）。production は 100%。
+    writeRecords('staging', dailyRecords(30, 'staging', 2));
+    writeRecords('production', dailyRecords(30, 'production'));
+    const { code, json, out } = await run(['--report', '--days', '30', '--judge', '--json']);
+    expect(code, out).toBe(1);
+    expect(json.judgement).toBe('fail');
+    expect(json.judge.judgement).toBe('fail');
+    expect(json.judge.exitCode).toBe(1);
+    expect(json.judge.environments.staging.judgement).toBe('fail');
+    expect(json.judge.environments.production.judgement).toBe('pass');
+    expect(json.reasons).toEqual([]); // fail は --judge の判定であり、既存の reasons ではない
+    const text = await run(['--report', '--days', '30', '--judge']);
+    expect(text.code, text.out).toBe(1);
+    expect(text.out).toContain('判定        : fail（終了コード 1）');
+    expect(text.out).toContain('成功率 93.33% は目標 99.5% 未満');
+  });
+
+  it('30日分あっても不正な行があれば insufficient（判定しない・exit 0）', async () => {
+    writeRecords('staging', [...dailyRecords(30, 'staging'), 'not json']);
+    writeRecords('production', dailyRecords(30, 'production'));
+    const { code, json } = await run(['--report', '--days', '30', '--judge', '--json']);
+    expect(code).toBe(0);
+    expect(json.judgement).toBe('insufficient');
+    expect(json.judge.environments.staging.judgement).toBe('insufficient');
+    expect(json.environments.staging.judgeReason).toContain('検証できないデータ');
+    expect(json.dataStatus).toBe('incomplete');
+  });
+
+  it('--judge は --report と一緒にだけ使える（単独は exit 2）', async () => {
+    const { code, out } = await run(['--judge']);
+    expect(code, out).toBe(2);
+    expect(out).toContain('--judge は --report と一緒に使います');
   });
 });
