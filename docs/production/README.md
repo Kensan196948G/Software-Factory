@@ -25,6 +25,7 @@
 - [08-credential-hygiene.md](08-credential-hygiene.md) — 資格情報の衛生（分離・ローテーション）と残存リスク
 - [09-list-filter-performance.md](09-list-filter-performance.md) — 一覧の信号絞り込み（L-08）の性能実測
 - [10-release-verification-20261104.md](10-release-verification-20261104.md) — 2026-11-04 配備後再確認と検証境界
+- [100-batch11-ops-20261209.md](100-batch11-ops-20261209.md) — バッチ11 運用整備（オフサイト未送信 dump 8 件の調査と再試行の追加）2026-12-09
 - [11-production-release-20261105.md](11-production-release-20261105.md) — 2026-11-05 本番リリース（07613ce）と技術受入の記録
 - [12-credential-rotation-plan.md](12-credential-rotation-plan.md) — 資格情報の棚卸しと rotation の実施計画
 - [13-r2-retention-plan.md](13-r2-retention-plan.md) — R2 オフサイトバックアップの保持（ライフサイクル）計画
