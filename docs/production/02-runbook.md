@@ -161,7 +161,7 @@ pnpm ops:prod:acceptance <SHA> --base-url http://127.0.0.1:8782 --db mirai_sf \
 
 - **RPO 1 時間**: `mirai-sf-prod-backup.timer`（前回実行から 55 分、起動 2 分後。RPO 1 時間 = ADR §8-6 の決定）が `pg_dump -Fc` + 同一スナップショットの manifest を `~/.local/state/mirai-sf-prod/backups/` へ出す（0700/0600）。旧「毎時 :05」は timer の 1 分精度で最大間隔が 60 分を超えたため、2026-11-04 に 55 分間隔へ変更した（`docs/production/07` §3-4）。
 - 週次: `mirai-sf-prod-restore-drill.timer`（日曜 04:30）が一時DBへ復元して件数と監査ハッシュ連鎖を照合し、必ず消す。
-- **オフサイト（Cloudflare R2、ADR §8-7 の決定）**: `prod.conf` の `MIRAI_SF_OFFSITE_CMD=scripts/ops/offsite-r2.mjs` で、毎時の dump と manifest を非公開バケット `mirai-sf-prod-backups`（APAC）へ送り、置いた実体を読み戻して **サイズと SHA-256 の一致**を確かめる。成功すると dump の隣に送信記録 `<dump>.r2.json`（バケット・キー・ハッシュ、0600）を残す。送信に失敗すると backup ユニットは **failed（終了コード 4）** になり、ローカルの dump は残る。認証は wrangler のログイン（OAuth）に依存する。R2 の S3 アクセスキーを用意できたら `rclone copyto` へ差し替える（`MIRAI_SF_OFFSITE_CMD` を差し替えるだけ）。
+- **オフサイト（Cloudflare R2、ADR §8-7 の決定）**: `prod.conf` の `MIRAI_SF_OFFSITE_CMD=scripts/ops/offsite-r2.mjs` で、毎時の dump と manifest を非公開バケット `mirai-sf-prod-backups`（APAC）へ送り、置いた実体を読み戻して **サイズと SHA-256 の一致**を確かめる。成功すると dump の隣に送信記録 `<dump>.r2.json`（バケット・キー・ハッシュ、0600）を残す。送信は 1 ファイルあたり最大 3 回まで再試行し（2 秒・4 秒待機）、失敗理由は wrangler の stderr から HTTP ステータス・API code・既知の文言だけを journal に出す（URL・ID・認証情報は出さない）。それでも失敗すると backup ユニットは **failed（終了コード 4）** になり、ローカルの dump は残る（次回は新しい dump を送る。**失敗した dump の自動再送はしない**。B11-3。`100`）。認証は wrangler のログイン（OAuth）に依存する。R2 の S3 アクセスキーを用意できたら `rclone copyto` へ差し替える（`MIRAI_SF_OFFSITE_CMD` を差し替えるだけ）。
 - **オフサイトからの復元訓練**: `pnpm ops:prod:offsite-drill`。最新の送信記録の dump と manifest を **R2 から取り寄せ**、記録した SHA-256 と照合してから、`restore-drill.sh` と同じ手順（一時DBへ復元 → 件数・監査ハッシュ照合 → 一時DB削除）を実行する。「送れた」ではなく「R2 から復元できる」を確かめるための訓練。
   - 2026-11-03 実測: 取得・SHA-256 一致 → 復元 → 28 テーブル・件数一致・監査連鎖 verify 成功 → 一時DB削除。
 - 保持: DB の監査行は削除しない（追記のみ）。**ローカルの**ファイルの世代管理は `MIRAI_SF_BACKUP_RETENTION_DAYS`（既定14日。毎時だと最大 336 世代 = 約 43 MB）。保持で dump を消すときは、対応する R2 送信マーカー（`<dump>.r2.json`）も、dump が無いことを確かめてから消す（B10-6。既存の孤児マーカーの一括削除は別判断）。
@@ -819,6 +819,36 @@ ls -l ~/.local/state/mirai-sf/dashboard/"$(TZ=Asia/Tokyo date +%F).json"
 - 失敗時の見方: `journalctl --user -u mirai-sf-dashboard --since '-1 day' --no-pager`。ラッパーは失敗理由だけを
   標準エラーへ出す（保存先が無い場合は「--write の実装を確認」のエラー）。過去分は `--prune-days 30` で
   30 日分だけ残る（削除は `YYYY-MM-DD.json` の通常ファイルだけ）。
+
+#### 16-1-1. journald の保持方針（推奨・未適用。2026-12-09 確認）
+
+- 実測（2026-12-09 17:05 JST・読取りのみ）: `journalctl --disk-usage` と `journalctl --user --disk-usage` は
+  どちらも **2.3G**。ダッシュボードの表示は同時刻で **2.2 GiB**（journalctl の集計と実ファイルは一致しない。
+  `/var/log/journal` の実使用は `du` で **3.2G**・見かけ 3.9G、ディスク空き **692 GiB**）。
+- 明示設定（ホスト全体）: `/etc/systemd/journald.conf` は既定のみ（有効行なし）。drop-in が 3 つあり、
+  `systemd-analyze cat-config systemd/journald.conf` の**最後の指定が有効**:
+  - `/etc/systemd/journald.conf.d/99-size-limit.conf`: `SystemMaxUse=2G` / `SystemKeepFree=1G` / `RuntimeMaxUse=200M`
+  - `/etc/systemd/journald.conf.d/maxsize.conf`: `SystemMaxUse=500M` / `SystemKeepFree=2G` / `MaxFileSec=1week`
+  - `/usr/lib/systemd/journald.conf.d/syslog.conf`: `ForwardToSyslog=yes`
+  - `/etc/systemd/journald.conf.d/zz-ai-cos-retention.conf`: `SystemMaxUse=4G` / `SystemKeepFree=8G` / `MaxRetentionSec=14day`
+  - 有効値: `SystemMaxUse=4G` / `SystemKeepFree=8G` / `MaxRetentionSec=14day` / `MaxFileSec=1week` /
+    `RuntimeMaxUse=200M` / `ForwardToSyslog=yes`。`~/.config/systemd/user/journald.conf` は無い。
+- **推奨（未適用。設定は変更していない）**: 現状維持（4G 上限・14 日保持）。現在 2.3G は上限内で、ディスク空きも
+  十分。ダッシュボードの journald 使用量が **3.0G** を超えたら原因を確認し、4G に近づく前に
+  `journalctl --vacuum-size=3G` 等の運用判断（または上限の見直し）を行う。
+- 上限を下げる場合の例（未適用・要承認）: 既存の `zz-ai-cos-retention.conf` を `SystemMaxUse=3G` 等へ変更する。
+  **ホスト全体（他プロジェクトのログ）に影響する**ため、みらいSF 単独の drop-in 追加はしない。
+  - リスク: 上限引き下げで 14 日未満でも古いログが vacuum され、障害調査・監査の証跡が減る。
+    `systemctl restart systemd-journald` でホスト全体のログ収集が数秒止まる。ForwardToSyslog 先（rsyslog）の
+    容量にも影響し得る。
+  - 手順（適用する場合だけ。今回は未適用）: 設定ファイルをバックアップ → 値を変更 →
+    `systemctl restart systemd-journald` → `journalctl --disk-usage` と `journalctl --verify` で確認。
+  - ロールバック: バックアップから戻す（または追加した drop-in を削除）→ `systemctl restart systemd-journald` →
+    `journalctl --disk-usage` で戻りを確認。
+- アプリの実測ログ（`~/.local/state/mirai-sf/evidence/` 配下の `*.log`）: **17 件・348,143 バイト（340 KiB）**。
+  内訳: 直下 14 件・315,739 バイト（2026-11-09）、`release-readiness-20261113/` 3 件・32,404 バイト（2026-11-13）。
+  本番側に `evidence/` は無い（0 件）。**保持推奨（削除しない）**: 性能・受入の証跡で小さい。削除・アーカイブは
+  所有者の判断（自動削除はしない）。
 
 ### 16-2. 初回の復元・RTO 訓練の確認（2026-12-13 03:30 / 04:30 / 05:30）
 
