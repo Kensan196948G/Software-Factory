@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
@@ -8,9 +8,13 @@ import {
   MAJOR_UNITS,
   SLO_REQUIRED_DAYS,
   buildDashboard,
+  dashboardDirectory,
   defaultFetchHealthz,
   formatDashboard,
+  maintainDashboard,
   parseArgs,
+  pruneDashboardReports,
+  writeDashboardReport,
   type CommandRunner,
   type HealthzFetcher,
   type HealthzResult,
@@ -494,11 +498,17 @@ describe('ops-dashboard.mjs（運用ダッシュボード）', () => {
     expect(JSON.stringify(result)).not.toContain('should-not-appear');
   });
 
-  it('parseArgs: --json / --help / 不明オプション', () => {
-    expect(parseArgs([])).toEqual({ options: { json: false } });
-    expect(parseArgs(['--json'])).toEqual({ options: { json: true } });
+  it('parseArgs: --json / --write / --prune-days / --help / 不明オプション', () => {
+    expect(parseArgs([])).toEqual({ options: { json: false, write: false, pruneDays: 0 } });
+    expect(parseArgs(['--json'])).toEqual({ options: { json: true, write: false, pruneDays: 0 } });
+    expect(parseArgs(['--write'])).toEqual({ options: { json: false, write: true, pruneDays: 0 } });
+    expect(parseArgs(['--prune-days', '90'])).toEqual({ options: { json: false, write: false, pruneDays: 90 } });
+    expect(parseArgs(['--prune-days', '0'])).toEqual({ options: { json: false, write: false, pruneDays: 0 } });
     expect(parseArgs(['--help'])).toEqual({ help: true });
     expect(parseArgs(['--bogus'])).toHaveProperty('error');
+    for (const argv of [['--prune-days'], ['--prune-days', 'abc'], ['--prune-days', '-1'], ['--prune-days', '3651']]) {
+      expect(parseArgs(argv), argv.join(' ')).toHaveProperty('error');
+    }
   });
 
   it('CLI: --help は exit 0、不明オプションは exit 2（コマンドは実行しない）', async () => {
@@ -512,7 +522,127 @@ describe('ops-dashboard.mjs（運用ダッシュボード）', () => {
     const help = await run(['--help']);
     expect(help.status).toBe(0);
     expect(help.stdout).toContain('使い方: node scripts/ops/ops-dashboard.mjs');
+    expect(help.stdout).toContain('--write');
+    expect(help.stdout).toContain('--prune-days');
     const invalid = await run(['--bogus']);
     expect(invalid.status).toBe(2);
+  });
+});
+
+describe('保存と保持（B9-2）', () => {
+  it('--write は dashboard/YYYY-MM-DD.json を 0600（ディレクトリ 0700）で保存し、同じ日は上書きする', async () => {
+    setupHome();
+    const dir = join(root, 'dashboard-save');
+    const { runCommand, fetchHealthz } = makeStubs();
+    const report = await buildDashboard({ now: NOW, homeDir: home, runCommand, fetchHealthz });
+
+    const first = maintainDashboard(report, { now: NOW, dir, write: true });
+    expect(first).toMatchObject({ ok: true, file: '2026-12-09.json', deleted: 0, errors: [] });
+    const file = join(dir, '2026-12-09.json');
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+    expect(statSync(dir).mode & 0o777).toBe(0o700);
+    expect(JSON.parse(readFileSync(file, 'utf8'))).toMatchObject({ version: 1, tool: 'ops-dashboard' });
+
+    const overwrite = { ...report, generatedAt: '2026-12-09T02:00:00.000Z' };
+    const second = maintainDashboard(overwrite, { now: NOW, dir, write: true });
+    expect(second).toMatchObject({ ok: true, file: '2026-12-09.json' });
+    expect(JSON.parse(readFileSync(file, 'utf8')).generatedAt).toBe('2026-12-09T02:00:00.000Z');
+  });
+
+  it('保存先は MIRAI_SF_DASHBOARD_DIR で上書きでき、既定は ~/.local/state/mirai-sf/dashboard', () => {
+    const dir = join(root, 'override-dashboard');
+    expect(dashboardDirectory({ env: { MIRAI_SF_DASHBOARD_DIR: dir } })).toBe(dir);
+    expect(dashboardDirectory({ env: {}, homeDir: '/tmp/example-home' })).toBe(
+      join('/tmp/example-home', '.local/state/mirai-sf/dashboard'),
+    );
+  });
+
+  it('保存に失敗したら ok=false（例外にしない・ファイルを作らない）', async () => {
+    setupHome();
+    const { runCommand, fetchHealthz } = makeStubs();
+    const report = await buildDashboard({ now: NOW, homeDir: home, runCommand, fetchHealthz });
+    const parent = join(root, 'save-failure');
+    mkdirSync(parent, { recursive: true });
+    const notADirectory = join(parent, 'not-a-directory');
+    writeFileSync(notADirectory, 'x', { mode: 0o600 });
+
+    const result = maintainDashboard(report, { now: NOW, dir: notADirectory, write: true });
+    expect(result.ok).toBe(false);
+    expect(result.file).toBeNull();
+    expect(result.errors).toContain('save');
+    expect(() => writeDashboardReport(report, notADirectory, NOW)).toThrow();
+  });
+
+  it('--prune-days は N 日より古い YYYY-MM-DD.json の通常ファイルだけを削除する（境界・symlink・別名・ディレクトリ除外）', () => {
+    const dir = join(root, 'dashboard-prune');
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const put = (name: string, content = '{}') => writeFileSync(join(dir, name), content, { mode: 0o600 });
+    put('2026-12-09.json'); // 今日（0 日前）→ 残す
+    put('2026-12-08.json'); // 1 日前 → pruneDays=1 の境界では残す
+    put('2026-12-07.json'); // 2 日前 → 削除
+    put('2026-11-02.json'); // 37 日前 → 削除
+    put('2026-12-01.json.bak'); // 別名 → 対象外
+    put('README.txt');
+    put('2026-02-31.json'); // 実在しない日付 → 対象外
+    mkdirSync(join(dir, '2026-11-01.json')); // ディレクトリ → 対象外
+    const outside = join(root, 'outside-dashboard.json');
+    writeFileSync(outside, 'keep', { mode: 0o600 });
+    symlinkSync(outside, join(dir, '2026-11-03.json')); // symlink → 対象外
+
+    const result = pruneDashboardReports(dir, 1, NOW);
+    expect(result).toMatchObject({ deleted: 2, errors: 0 });
+    expect(existsSync(join(dir, '2026-12-09.json'))).toBe(true);
+    expect(existsSync(join(dir, '2026-12-08.json'))).toBe(true);
+    expect(existsSync(join(dir, '2026-12-07.json'))).toBe(false);
+    expect(existsSync(join(dir, '2026-11-02.json'))).toBe(false);
+    expect(existsSync(join(dir, '2026-12-01.json.bak'))).toBe(true);
+    expect(existsSync(join(dir, '2026-02-31.json'))).toBe(true);
+    expect(existsSync(join(dir, '2026-11-01.json'))).toBe(true);
+    expect(existsSync(join(dir, '2026-11-03.json'))).toBe(true);
+    expect(readFileSync(outside, 'utf8')).toBe('keep');
+  });
+
+  it('--prune-days 0（既定）では削除しない', () => {
+    const dir = join(root, 'dashboard-prune-zero');
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    writeFileSync(join(dir, '2020-01-01.json'), '{}', { mode: 0o600 });
+    expect(pruneDashboardReports(dir, 0, NOW)).toEqual({ scanned: 0, deleted: 0, errors: 0 });
+    const result = maintainDashboard({} as any, { now: NOW, dir, pruneDays: 0 });
+    expect(result).toMatchObject({ ok: true, file: null, deleted: 0, errors: [] });
+    expect(existsSync(join(dir, '2020-01-01.json'))).toBe(true);
+  });
+
+  it('保存先が symlink ディレクトリなら削除しない（安全側・exit 1 相当）', () => {
+    const real = join(root, 'real-dashboard');
+    mkdirSync(real, { recursive: true, mode: 0o700 });
+    const file = join(real, '2026-12-01.json');
+    writeFileSync(file, '{}', { mode: 0o600 });
+    const link = join(root, 'link-dashboard');
+    symlinkSync(real, link);
+
+    const result = maintainDashboard({} as any, { now: NOW, dir: link, pruneDays: 1 });
+    expect(result.ok).toBe(false);
+    expect(result.deleted).toBe(0);
+    expect(result.errors).toContain('prune');
+    expect(existsSync(file)).toBe(true);
+  });
+
+  it('削除に失敗したら ok=false（隠さない・ファイルは残る）', () => {
+    const dir = join(root, 'dashboard-prune-fail');
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const file = join(dir, '2026-12-01.json');
+    writeFileSync(file, '{}', { mode: 0o600 });
+    const result = maintainDashboard({} as any, {
+      now: NOW,
+      dir,
+      pruneDays: 1,
+      unlink: () => {
+        throw new Error('denied');
+      },
+    });
+    expect(result.ok).toBe(false);
+    expect(result.errors).toContain('prune');
+    expect(result.deleted).toBe(0);
+    expect(existsSync(file)).toBe(true);
   });
 });

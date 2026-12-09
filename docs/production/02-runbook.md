@@ -393,10 +393,12 @@ NODE_PATH=<repo>/node_modules node ~/.local/share/mirai-sf/ops/provision-roles.c
 | `mirai-sf-audit-archive.timer`                                   | 毎日 03:40              | 監査ログの日次アーカイブ（Staging。§15-1）                                |
 | `mirai-sf-prod-audit-archive.timer`                              | 毎日 03:50              | 監査ログの日次アーカイブ（本番。§15-1）                                   |
 | `mirai-sf-slo-monthly.timer`                                     | 毎月 1 日 08:00         | SLO の月次評価（前月。§15-3）                                             |
+| `mirai-sf-dashboard.timer`                                       | 毎日 08:00              | 運用ダッシュボードの日次保存（§16-1）                                     |
 
 - `health-snapshot` / `alerts-digest` / `slo-report` / `prod-reminders` / `autofollow` の 5 行は 2026-12-08 にこの表へ追記した（`mirai-sf-autofollow.timer` は既存の運用、`mirai-sf-slo-report.timer` は同日追加）。時刻と記録の詳細は §12-1、可用性レポートは §12-3。`mirai-sf-public-endpoint.timer` はバッチ3（同日）に追加した（§13-1）。
 - `mirai-sf-prod-rto-drill.timer` はバッチ5（同日）に追加した（§14-1）。
 - `mirai-sf-audit-archive.timer`・`mirai-sf-prod-audit-archive.timer`・`mirai-sf-slo-monthly.timer` は 2026-12-09（バッチ7）に追加した（§15）。
+- `mirai-sf-dashboard.timer` は 2026-12-09（バッチ9）に追加した（§16-1。`--write` の実装が main に入ってから有効化）。
 - いずれも `Persistent=true` のため、**長期間止めた後に有効化すると即時実行される**。有効化前に負荷と時間帯を確認する。
 - 有効・次回時刻は `systemctl --user list-timers --all` で見る（unit の配備・有効化は Lead が行う）。
 
@@ -787,3 +789,83 @@ node scripts/ops/slo-monthly.mjs --json              # 前月を評価（JSON）
 node scripts/ops/slo-monthly.mjs --month 2026-11      # 対象月を指定
 node scripts/ops/slo-monthly.mjs --write              # 前月を評価して monthly-YYYY-MM.json へ保存
 ```
+
+## 16. 2026-12-09 時点の運用（バッチ9）
+
+バッチ9で追加した運用ダッシュボードの日次保存と、2026-12-13 / 12-14 の初回イベントの確認手順をまとめる。
+§11-4・§15-1 への追記であり、既存の手順を置き換えるものではない。
+
+### 16-1. 運用ダッシュボードの日次保存（毎日 08:00）
+
+- `mirai-sf-dashboard.timer`（毎日 08:00 JST）が `mirai-sf-dashboard.service` を実行する（oneshot。有効化は Lead）。
+  `scripts/ops/dashboard-run.sh` が `ops-dashboard.mjs --write --prune-days 30` を実行し、
+  `~/.local/state/mirai-sf/dashboard/YYYY-MM-DD.json`（0600・ディレクトリ 0700）へ保存する。30 日より古い
+  `YYYY-MM-DD.json` は削除する（30 日分を保持）。標準出力は**要約 1 行（保存先のみ）**で、画面/JSON は journal に
+  出さない。読取り専用の集計で、サービス・DB・unit・Cloudflare は変更しない。
+- **有効化の順序**: `ops-dashboard.mjs` の `--write` / `--prune-days` が main へ入ってから有効化する
+  （未実装のまま実行すると exit 1。`OnFailure` で `alerts.jsonl` に残る）。
+- 手動で同じことをする（リポジトリ root）:
+
+```bash
+cd /mnt/storage/Software-Factory/Software-Factory
+bash scripts/ops/dashboard-run.sh        # 要約 1 行（保存先）を出す
+ls -l ~/.local/state/mirai-sf/dashboard/"$(TZ=Asia/Tokyo date +%F).json"
+```
+
+- 失敗時の見方: `journalctl --user -u mirai-sf-dashboard --since '-1 day' --no-pager`。ラッパーは失敗理由だけを
+  標準エラーへ出す（保存先が無い場合は「--write の実装を確認」のエラー）。過去分は `--prune-days 30` で
+  30 日分だけ残る（削除は `YYYY-MM-DD.json` の通常ファイルだけ）。
+
+### 16-2. 初回の復元・RTO 訓練の確認（2026-12-13 03:30 / 04:30 / 05:30）
+
+- 2026-12-13（日曜）に初回の週次 timer が動く。対象と期待値:
+
+| 時刻 (JST) | timer                               | 期待                                                                             |
+| ---------- | ----------------------------------- | -------------------------------------------------------------------------------- |
+| 03:30      | `mirai-sf-restore-drill.timer`      | Staging 復元訓練が成功（journal に検証成功の行）                                 |
+| 04:30      | `mirai-sf-prod-restore-drill.timer` | 本番復元訓練が成功                                                               |
+| 05:30      | `mirai-sf-prod-rto-drill.timer`     | 本番 RTO 訓練。JSON が `result=ok`・`withinTarget=true`・`tempDbRemaining=false` |
+
+```bash
+systemctl --user list-timers --all | grep -E 'restore-drill|rto-drill'
+journalctl --user -u mirai-sf-restore-drill -n 40 --no-pager
+journalctl --user -u mirai-sf-prod-restore-drill -n 40 --no-pager
+journalctl --user -u mirai-sf-prod-rto-drill -n 40 --no-pager
+systemctl --user show -p Result -p ExecMainStatus -p ExecMainExitTimestamp \
+  mirai-sf-restore-drill.service mirai-sf-prod-restore-drill.service mirai-sf-prod-rto-drill.service
+# RTO のレポート（0600）: 最新のファイルを読む
+ls -lt ~/.local/state/mirai-sf-prod/rto-drill/rto-drill-*.json | head -2
+node -e 'const fs=require("node:fs");const r=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));console.log(r.result,r.totalSeconds,r.withinTarget,r.tempDbRemaining)' <最新のjson>
+```
+
+- 期待値: 3 つとも `Result=success`・`ExecMainStatus=0`。RTO は `result=ok`・`totalSeconds` が目標 30 分未満
+  （`withinTarget=true`）・`tempDbRemaining=false`。RTO の詳しい段階は §11-5、復元訓練は
+  `scripts/ops/restore-drill.sh` のログで確認する（この節では実行結果の見方だけを扱う）。
+- 失敗時の切り分け: `Result=exit-code` なら `ExecMainStatus` と journal の末尾を見る。RTO で
+  `tempDbRemaining=true` のときは §11-5 の手順で一時 DB を手動削除し、`docs/production/07` の RTO 欄へは
+  **実測できた回だけ**記録する。unit が failed のときは `systemctl --user --failed` と
+  `~/.local/state/mirai-sf/alerts.jsonl`（§10）も確認する。
+- 注記: この日は初回なので前回実行が無い。`Persistent=true` のため、有効化が遅れた場合は再開後に 1 回だけ走る。
+
+### 16-3. security-audit の schedule 初回（2026-12-14 06:00 JST）
+
+- `.github/workflows/security-audit.yml` が毎週月曜 06:00 JST（cron `0 21 * * 0` = UTC 日曜 21:00）に、
+  依存監査（`pnpm audit --prod --audit-level=high`）と秘密スキャン（`node scripts/secret-scan.mjs`）を実行する。
+  **初回の schedule 実行は 2026-12-14（月）06:00 JST**（`workflow_dispatch` で手動実行もできる）。
+- 確認（実行後）:
+
+```bash
+gh run list --workflow security-audit.yml --limit 10
+gh run list --workflow security-audit.yml --event schedule --limit 10
+gh run view <run-id> --log-failed        # 失敗したときだけ
+```
+
+- 期待値: `conclusion=success`。**required checks ではない**（PR をブロックしない）。失敗は GitHub の failed と
+  `gh run view --log-failed` で確認する（外部通知は未実装）。
+- 失敗時の切り分け:
+  - `pnpm audit` が high 以上で失敗 → 依存の更新を検討する（監査レベルを緩めない）。判断は既存の依存方針に従う。
+  - 秘密スキャンが失敗 → AGENTS.md §2-2 に従い、**値をログ・Issue・チャットへ貼らず**に該当キーを無効化・
+    ローテーションする（`docs/production/12-credential-rotation-plan.md` の手順。インシデント扱い）。
+  - workflow が起動しない → cron は UTC 基準。`gh workflow view security-audit.yml` で disabled でないかを確認する。
+- 注記: 実行結果は GitHub Actions 上にあり、ローカルの state には残らない。§16-1 のダッシュボードは workflow の
+  cron から**次回日時を計算して表示するだけ**で、実行結果ではない。

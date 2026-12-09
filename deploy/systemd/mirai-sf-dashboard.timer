@@ -1,0 +1,16 @@
+# 運用ダッシュボードを毎日 08:00 JST に保存する（B9-3）。
+# 07:00 の日次ダイジェスト・07:30 の SLO 日次レポート・08:35 の本番日次保守の間に置く。
+# 毎月 1 日は SLO 月次評価（08:00）と同時刻だが、どちらも読み取りのみで軽い。
+# Persistent=true で停止・サスペンド中の回を再開後に 1 回だけ補う。
+# 有効化は Lead が行う（`--write` の実装が main へ入ってから。実機 unit の配備は repo 側と分離する）。
+[Unit]
+Description=Daily ops dashboard snapshot for Mirai SF (08:00 JST)
+
+[Timer]
+OnCalendar=*-*-* 08:00:00 Asia/Tokyo
+AccuracySec=1min
+Persistent=true
+Unit=mirai-sf-dashboard.service
+
+[Install]
+WantedBy=timers.target
