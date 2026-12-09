@@ -25,15 +25,35 @@
  * 出力しないもの: URL・メールアドレス・接続文字列・トークン・healthz の応答本文（既知の項目だけを出す）。
  *   エラー文言は固定（URL・例外メッセージを含めない）。
  *
+ * 保存（--write。B9-2）:
+ *   生成した JSON を ~/.local/state/mirai-sf/dashboard/YYYY-MM-DD.json（JST の日付）へ保存する。
+ *   ディレクトリ 0700・ファイル 0600。一時ファイルへ書いてから rename する（同じ日は上書き）。
+ *   保存先は MIRAI_SF_DASHBOARD_DIR で上書きできる（テスト用）。
+ *   --prune-days N を付けると、同じディレクトリの YYYY-MM-DD.json の通常ファイルだけを対象に、
+ *   N 日より古いものを削除する（既定 0=削除しない。シンボリックリンク・別名・サブディレクトリは対象外）。
+ *   保存・削除に失敗した場合は exit 1（隠さない）。--write と --json は併用できる（stdout は従来どおり）。
+ *
  * 使い方:
- *   node scripts/ops/ops-dashboard.mjs          # テキスト（1 画面）
- *   node scripts/ops/ops-dashboard.mjs --json   # 機械可読（runbook 用。スキーマは docs/production/89）
+ *   node scripts/ops/ops-dashboard.mjs                      # テキスト（1 画面）
+ *   node scripts/ops/ops-dashboard.mjs --json               # 機械可読（runbook 用。スキーマは docs/production/89）
+ *   node scripts/ops/ops-dashboard.mjs --write --prune-days 90
  *   node scripts/ops/ops-dashboard.mjs --help
  *
- * 終了コード: 0=表示できた（異常があっても表示は成功）/ 1=想定外の失敗 / 2=引数不正
+ * 終了コード:
+ *   0=表示できた（異常があっても表示は成功）/ 1=想定外の失敗・保存/削除の失敗 / 2=引数不正
  */
 import { execFile } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -48,6 +68,9 @@ const COMMAND_TIMEOUT_MS = 20_000;
 const HEALTHZ_TIMEOUT_MS = 5000;
 const SHA_PATTERN = /^[0-9a-f]{7,40}$/;
 const UNIT_PATTERN = /^[A-Za-z0-9@._:-]{1,256}$/;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const MAX_PRUNE_DAYS = 3650;
+const DASHBOARD_FILE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})\.json$/;
 
 export const HEALTHZ_URLS = {
   staging: 'http://127.0.0.1:8782/healthz',
@@ -66,22 +89,39 @@ export const MAJOR_UNITS = [
   { unit: 'mirai-sf-autofollow.service', label: 'Staging autofollow' },
 ];
 
-export const USAGE = `使い方: node scripts/ops/ops-dashboard.mjs [--json]
-  (引数なし)  1 画面のテキストで出す
-  --json      機械可読の JSON で出す（スキーマは docs/production/89）
-  --help      この使い方を表示
-終了コード: 0=表示できた / 1=想定外の失敗 / 2=引数不正
-注記: 読取り専用。サービス・unit・timer・DB・Cloudflare は変更しない。`;
+export const USAGE = `使い方: node scripts/ops/ops-dashboard.mjs [--json] [--write] [--prune-days N]
+  (引数なし)      1 画面のテキストで出す
+  --json          機械可読の JSON で出す（スキーマは docs/production/89）
+  --write         生成した JSON を ~/.local/state/mirai-sf/dashboard/YYYY-MM-DD.json へ保存する（0600）
+  --prune-days N  --write の保存先で N 日より古い YYYY-MM-DD.json（通常ファイルのみ）を削除する（既定 0=削除しない）
+  --help          この使い方を表示
+終了コード: 0=表示できた / 1=想定外の失敗・保存/削除の失敗 / 2=引数不正
+注記: 表示は読取り専用。--write は自分の状態ディレクトリへ保存するだけ（サービス・unit・timer・DB・Cloudflare は変更しない）。`;
 
 /** 引数を解析する（純関数）。 */
 export function parseArgs(argv) {
-  const options = { json: false };
-  for (const arg of argv) {
+  const options = { json: false, write: false, pruneDays: 0 };
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index];
     if (arg === '--json') {
       options.json = true;
       continue;
     }
+    if (arg === '--write') {
+      options.write = true;
+      continue;
+    }
     if (arg === '--help' || arg === '-h') return { help: true };
+    if (arg === '--prune-days') {
+      const value = argv[index + 1];
+      if (value === undefined || value.startsWith('--')) return { error: '--prune-days に値がありません' };
+      index += 1;
+      if (!/^\d{1,4}$/.test(value) || Number(value) > MAX_PRUNE_DAYS) {
+        return { error: `--prune-days は 0〜${MAX_PRUNE_DAYS} の整数（日）で指定してください` };
+      }
+      options.pruneDays = Number(value);
+      continue;
+    }
     return { error: '不明なオプションがあります（値は出しません）' };
   }
   return { options };
@@ -353,6 +393,141 @@ export function buildUpcoming(timers, now) {
     restoreDrill: pick((unit) => /^mirai-sf(-prod)?-(restore|rto)-drill\.timer$/.test(unit)),
     securityAudit,
   };
+}
+
+/** JST の日付キー（YYYY-MM-DD）。保存ファイル名に使う。 */
+function jstDateKey(now) {
+  const date = new Date(now + JST_OFFSET_MS);
+  const pad = (number) => String(number).padStart(2, '0');
+  return `${date.getUTCFullYear()}-${pad(date.getUTCMonth() + 1)}-${pad(date.getUTCDate())}`;
+}
+
+/** JST の「今日」の 00:00 に相当する UTC ミリ秒。 */
+function jstDayStart(now) {
+  const date = new Date(now + JST_OFFSET_MS);
+  return Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()) - JST_OFFSET_MS;
+}
+
+/** 保存先ディレクトリ（MIRAI_SF_DASHBOARD_DIR があればそれ。無ければ ~/.local/state/mirai-sf/dashboard）。 */
+export function dashboardDirectory(options = {}) {
+  const env = options.env ?? process.env;
+  const override = env.MIRAI_SF_DASHBOARD_DIR;
+  if (typeof override === 'string' && override !== '') return override;
+  return join(options.homeDir ?? homedir(), '.local/state/mirai-sf/dashboard');
+}
+
+/**
+ * ダッシュボードの JSON を 1 ファイルへ保存する（ディレクトリ 0700・ファイル 0600・一時ファイル→rename）。
+ * 同じ日付のファイルは上書きする。失敗は例外（呼び出し側が exit 1 にする）。
+ */
+export function writeDashboardReport(report, dir, now) {
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const dirStat = lstatSync(dir);
+  if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) throw new Error('保存先がディレクトリではありません');
+  chmodSync(dir, 0o700);
+  const file = `${jstDateKey(now)}.json`;
+  const path = join(dir, file);
+  const temporary = join(dir, `.${file}.tmp.${process.pid}`);
+  try {
+    writeFileSync(temporary, `${JSON.stringify(report, null, 2)}\n`, { mode: 0o600 });
+    chmodSync(temporary, 0o600);
+    renameSync(temporary, path);
+  } catch (error) {
+    try {
+      unlinkSync(temporary);
+    } catch {
+      // 一時ファイルが無い・消せない場合は無視（元の失敗を返す）
+    }
+    throw error;
+  }
+  return file;
+}
+
+/**
+ * 保存先の YYYY-MM-DD.json の通常ファイルだけを、pruneDays 日より古いものに限って削除する。
+ * シンボリックリンク・別名・サブディレクトリは対象外。削除の失敗は errors に数える。
+ */
+export function pruneDashboardReports(dir, pruneDays, now, options = {}) {
+  const result = { scanned: 0, deleted: 0, errors: 0 };
+  if (!Number.isSafeInteger(pruneDays) || pruneDays <= 0) return result;
+  let dirStat;
+  try {
+    dirStat = lstatSync(dir);
+  } catch (error) {
+    if (error && error.code === 'ENOENT') return result;
+    result.errors += 1;
+    return result;
+  }
+  if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
+    result.errors += 1;
+    return result;
+  }
+  let names;
+  try {
+    names = readdirSync(dir);
+  } catch {
+    result.errors += 1;
+    return result;
+  }
+  const unlink = options.unlink ?? unlinkSync;
+  const today = jstDayStart(now);
+  for (const name of names) {
+    const matched = DASHBOARD_FILE_PATTERN.exec(name);
+    if (matched === null) continue;
+    const year = Number(matched[1]);
+    const month = Number(matched[2]);
+    const day = Number(matched[3]);
+    const fileStart = Date.UTC(year, month - 1, day) - JST_OFFSET_MS;
+    const check = new Date(fileStart + JST_OFFSET_MS);
+    // 実在する日付だけ（2026-02-31 のようなファイル名は対象外）
+    if (check.getUTCFullYear() !== year || check.getUTCMonth() !== month - 1 || check.getUTCDate() !== day) continue;
+    let stat;
+    try {
+      stat = lstatSync(join(dir, name));
+    } catch {
+      result.errors += 1;
+      continue;
+    }
+    if (stat.isSymbolicLink() || !stat.isFile()) continue;
+    result.scanned += 1;
+    const ageDays = Math.round((today - fileStart) / DAY_MS);
+    if (ageDays <= pruneDays) continue;
+    try {
+      unlink(join(dir, name));
+      result.deleted += 1;
+    } catch {
+      result.errors += 1;
+    }
+  }
+  return result;
+}
+
+/**
+ * --write / --prune-days の後処理。保存と削除は独立に試し、どちらかが失敗したら ok=false。
+ * 戻り値にパス（ディレクトリ）は含めるが、表示には使わない（runbook の固定表現だけを出す）。
+ */
+export function maintainDashboard(report, options = {}) {
+  const now = options.now ?? Date.now();
+  const dir = options.dir ?? dashboardDirectory(options);
+  const pruneDays = options.pruneDays ?? 0;
+  const result = { ok: true, dir, file: null, deleted: 0, errors: [] };
+  if (options.write === true) {
+    try {
+      result.file = writeDashboardReport(report, dir, now);
+    } catch {
+      result.ok = false;
+      result.errors.push('save');
+    }
+  }
+  if (Number.isSafeInteger(pruneDays) && pruneDays > 0) {
+    const pruned = pruneDashboardReports(dir, pruneDays, now, options);
+    result.deleted = pruned.deleted;
+    if (pruned.errors > 0) {
+      result.ok = false;
+      result.errors.push('prune');
+    }
+  }
+  return result;
 }
 
 function round2(value) {
@@ -647,9 +822,28 @@ async function main() {
     console.error(USAGE);
     return 2;
   }
-  const report = await buildDashboard();
+  const now = Date.now();
+  const report = await buildDashboard({ now });
   if (parsed.options.json) console.log(JSON.stringify(report, null, 2));
   else console.log(formatDashboard(report));
+
+  if (parsed.options.write || parsed.options.pruneDays > 0) {
+    const maintenance = maintainDashboard(report, {
+      now,
+      write: parsed.options.write,
+      pruneDays: parsed.options.pruneDays,
+    });
+    if (parsed.options.write) {
+      if (maintenance.file !== null) console.error(`ops-dashboard: 保存しました（dashboard/${maintenance.file}）`);
+      else console.error('ops-dashboard: ダッシュボードの保存に失敗しました（パスは出しません）');
+    }
+    if (parsed.options.pruneDays > 0) {
+      console.error(
+        `ops-dashboard: ${parsed.options.pruneDays} 日より古いダッシュボードを ${maintenance.deleted} 件削除しました`,
+      );
+    }
+    if (!maintenance.ok) return 1;
+  }
   return 0;
 }
 
