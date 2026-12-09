@@ -1,0 +1,22 @@
+# 運用ダッシュボードの日次保存（B9-3）。
+# `scripts/ops/dashboard-run.sh` が `ops-dashboard.mjs --write --prune-days 30` を実行し、
+# `~/.local/state/mirai-sf/dashboard/YYYY-MM-DD.json`（0600・ディレクトリ 0700）へ保存する。
+# 30 日より古い `YYYY-MM-DD.json` は削除する（`--prune-days 30`）。読取り専用の集計で、サービス・DB・
+# unit・Cloudflare は変更しない。標準出力は要約 1 行（保存先のみ。JSON/画面は出さない）。
+# 失敗したら mirai-sf-onfailure@.service でローカル記録（alerts.jsonl＋journal err）。runbook §10
+# 実行元は current ではなく常設のチェックアウト。有効化は Lead が行う。
+[Unit]
+Description=Mirai SF daily ops dashboard snapshot
+After=network.target
+# 失敗したら mirai-sf-onfailure@.service でローカル記録（alerts.jsonl＋journal err）。runbook §10
+OnFailure=mirai-sf-onfailure@%n.service
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/.nvm/versions/node/v22.22.3/bin:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+WorkingDirectory=%h/Projects/Software-Factory-Project
+ExecStart=/usr/bin/env bash scripts/ops/dashboard-run.sh
+TimeoutStartSec=300
+SyslogIdentifier=mirai-sf-dashboard
+StandardOutput=journal
+StandardError=journal
