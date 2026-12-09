@@ -10,9 +10,11 @@ import {
   buildDashboard,
   dashboardDirectory,
   defaultFetchHealthz,
+  formatBytes,
   formatDashboard,
   maintainDashboard,
   parseArgs,
+  parseJournalDiskUsage,
   pruneDashboardReports,
   writeDashboardReport,
   type CommandRunner,
@@ -172,6 +174,7 @@ type StubOptions = {
   snapshot?: unknown | null;
   timers?: unknown;
   majorUnits?: string;
+  journald?: { system?: string; user?: string };
   failAlerts?: boolean;
   failTimers?: boolean;
 };
@@ -196,6 +199,15 @@ function makeStubs(options: StubOptions = {}) {
       return { ok: true, stdout: JSON.stringify(timers) };
     }
     if (args.includes('show')) return { ok: true, stdout: show };
+    if (file === 'journalctl' && args.includes('--disk-usage')) {
+      if (args.includes('--user')) {
+        return { ok: true, stdout: options.journald?.user ?? 'Archived and active journals take up 2.2G in the file system.\n' };
+      }
+      return {
+        ok: true,
+        stdout: options.journald?.system ?? 'Archived and active journals take up 453.5M in the file system.\n',
+      };
+    }
     return { ok: false, stdout: '' };
   };
   const fetchHealthz: HealthzFetcher = async (url) => {
@@ -280,6 +292,19 @@ describe('ops-dashboard.mjs（運用ダッシュボード）', () => {
     });
     expect(report.backups.staging).toMatchObject({ exists: true, latestAt: '2026-12-08T23:10:47.000Z', ageMinutes: 109 });
     expect(report.backups.production).toMatchObject({ exists: false, latestAt: null, ageMinutes: null });
+    expect(report.journald).toEqual({
+      available: true,
+      scope: 'system',
+      bytes: 453.5 * 1024 * 1024,
+      human: '453.5 MiB',
+      error: null,
+    });
+    expect(report.appLogs).toEqual({
+      staging: { bytes: 0, human: '0 B', files: 0, error: null },
+      production: { bytes: 0, human: '0 B', files: 0, error: null },
+      totalBytes: 0,
+      totalHuman: '0 B',
+    });
     expect(report.timers).toMatchObject({ available: true, count: 5, error: null });
     expect(report.timers.items.map((item) => item.unit)).toEqual([
       'mirai-sf-audit-archive.timer',
@@ -320,6 +345,9 @@ describe('ops-dashboard.mjs（運用ダッシュボード）', () => {
     expect(text).toContain('status=ok');
     expect(text).toContain(`commit=${SHA_STAGING.slice(0, 8)}`);
     expect(text).toContain('healthCommit=');
+    expect(text).toContain('## ログ使用量');
+    expect(text).toContain('journald    : 453.5 MiB（システム journal）');
+    expect(text).toContain('アプリログ  : staging 0 B（0 件）/ 本番 0 B（0 件）合計 0 B');
     expect(text).toContain('サンプル 288 / 成功 288（100%）');
     expect(text).toContain('3/30 日・残り 27 日');
     expect(text).toContain('最新 2026-12-08T23:10:47.000Z（109 分前）');
@@ -389,8 +417,13 @@ describe('ops-dashboard.mjs（運用ダッシュボード）', () => {
       'failedUnits',
       'majorUnits',
       'upcoming',
+      'journald',
+      'appLogs',
       'warnings',
     ]);
+    expect(Object.keys(report.journald)).toEqual(['available', 'scope', 'bytes', 'human', 'error']);
+    expect(Object.keys(report.appLogs)).toEqual(['staging', 'production', 'totalBytes', 'totalHuman']);
+    expect(Object.keys(report.appLogs.staging)).toEqual(['bytes', 'human', 'files', 'error']);
     expect(Object.keys(report.availability24h)).toEqual(['available', 'staging', 'production']);
     expect(Object.keys(report.timers)).toEqual(['available', 'count', 'items', 'error']);
     expect(Object.keys(report.upcoming)).toEqual(['auditArchive', 'restoreDrill', 'securityAudit']);
@@ -644,5 +677,87 @@ describe('保存と保持（B9-2）', () => {
     expect(result.errors).toContain('prune');
     expect(result.deleted).toBe(0);
     expect(existsSync(file)).toBe(true);
+  });
+});
+
+describe('ログ使用量（B10-3）', () => {
+  it('journald は system → user の順に試し、システムが読めなければユーザー journal を使う', async () => {
+    setupHome();
+    const { runCommand, fetchHealthz } = makeStubs({
+      journald: {
+        system: 'Hint: You are currently not seeing messages from other users and the system.\n',
+        user: 'Archived and active journals take up 2.2G in the file system.\n',
+      },
+    });
+    const report = await buildDashboard({ now: NOW, homeDir: home, runCommand, fetchHealthz });
+    expect(report.journald).toEqual({
+      available: true,
+      scope: 'user',
+      bytes: Math.round(2.2 * 1024 ** 3),
+      human: '2.2 GiB',
+      error: null,
+    });
+    expect(report.warnings).toEqual([]);
+    expect(formatDashboard(report)).toContain('journald    : 2.2 GiB（ユーザー journal）');
+  });
+
+  it('journald の使用量を取得できないときは warnings に留め、表示は続ける', async () => {
+    setupHome();
+    const { runCommand, fetchHealthz } = makeStubs({ journald: { system: 'Hint only\n', user: 'no size here\n' } });
+    const report = await buildDashboard({ now: NOW, homeDir: home, runCommand, fetchHealthz });
+    expect(report.journald).toEqual({ available: false, scope: null, bytes: null, human: null, error: '取得できません' });
+    expect(report.warnings.join('\n')).toContain('journald の使用量を取得できません');
+    expect(formatDashboard(report)).toContain('journald    : 取得できません');
+  });
+
+  it('アプリのログサイズは状態ディレクトリ配下の *.log の通常ファイルだけを合計する', async () => {
+    setupHome();
+    const stagingDir = join(home, '.local/state/mirai-sf');
+    const prodDir = join(home, '.local/state/mirai-sf-prod');
+    mkdirSync(join(stagingDir, 'evidence'), { recursive: true, mode: 0o700 });
+    writeFileSync(join(stagingDir, 'evidence/a.log'), Buffer.alloc(100), { mode: 0o600 });
+    writeFileSync(join(stagingDir, 'evidence/b.log'), Buffer.alloc(50), { mode: 0o600 });
+    writeFileSync(join(stagingDir, 'ignore.txt'), Buffer.alloc(5), { mode: 0o600 });
+    writeFileSync(join(stagingDir, 'old.log.gz'), Buffer.alloc(7), { mode: 0o600 });
+    writeFileSync(join(prodDir, 'c.log'), Buffer.alloc(10), { mode: 0o600 });
+    // symlink は追わない（リンク先も数えない）
+    const outside = join(home, 'outside.log');
+    writeFileSync(outside, Buffer.alloc(999), { mode: 0o600 });
+    symlinkSync(outside, join(stagingDir, 'link.log'));
+
+    const { runCommand, fetchHealthz } = makeStubs();
+    const report = await buildDashboard({ now: NOW, homeDir: home, runCommand, fetchHealthz });
+    expect(report.appLogs).toEqual({
+      staging: { bytes: 150, human: '150 B', files: 2, error: null },
+      production: { bytes: 10, human: '10 B', files: 1, error: null },
+      totalBytes: 160,
+      totalHuman: '160 B',
+    });
+    expect(formatDashboard(report)).toContain('アプリログ  : staging 150 B（2 件）/ 本番 10 B（1 件）合計 160 B');
+  });
+
+  it('状態ディレクトリが読めないときは warnings に留める', async () => {
+    home = mkdtempSync(join(root, 'home-'));
+    mkdirSync(join(home, '.local/state'), { recursive: true, mode: 0o700 });
+    writeFileSync(join(home, '.local/state/mirai-sf'), 'not a directory', { mode: 0o600 });
+    mkdirSync(join(home, '.local/state/mirai-sf-prod'), { recursive: true, mode: 0o700 });
+
+    const { runCommand, fetchHealthz } = makeStubs();
+    const report = await buildDashboard({ now: NOW, homeDir: home, runCommand, fetchHealthz });
+    expect(report.appLogs.staging.error).toBe('一部を読めません');
+    expect(report.warnings.join('\n')).toContain('staging: アプリログの一部を読めません');
+    expect(report.appLogs.production).toMatchObject({ bytes: 0, files: 0, error: null });
+  });
+
+  it('parseJournalDiskUsage / formatBytes: 数値だけを取り出し、1024 進で表示する', () => {
+    expect(parseJournalDiskUsage('Archived and active journals take up 453.5M in the file system.')).toBe(453.5 * 1024 * 1024);
+    expect(parseJournalDiskUsage('Archived and active journals take up 2.2G in the file system.')).toBe(
+      Math.round(2.2 * 1024 ** 3),
+    );
+    expect(parseJournalDiskUsage('Hint: You are currently not seeing messages from other users and the system.')).toBeNull();
+    expect(parseJournalDiskUsage('')).toBeNull();
+    expect(formatBytes(0)).toBe('0 B');
+    expect(formatBytes(1536)).toBe('1.5 KiB');
+    expect(formatBytes(2.2 * 1024 ** 3)).toBe('2.2 GiB');
   });
 });

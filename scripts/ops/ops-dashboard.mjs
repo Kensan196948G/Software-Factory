@@ -14,6 +14,8 @@
  *   5. timer 一覧（systemctl --user list-timers --all の mirai-sf 系。名前・次回・最終）と失敗 unit 数
  *   6. 直近の主要 unit の結果（Result・ExecMainStatus・最終実行）
  *   7. 次回の予定（監査アーカイブ・復元訓練の timer の次回、security-audit の次回＝workflow の cron から計算）
+ *   8. ログの使用量: journald（`journalctl --disk-usage` の数値。取得できない場合は `--user` を使う）と、
+ *      状態ディレクトリ配下のアプリログ（`*.log` の通常ファイルの合計。実在するものだけ）
  *
  * 依存の持ち方:
  *   - 可用性 24h・バックアップ・失敗 unit は `scripts/ops/alerts-report.mjs --json` の出力を使う
@@ -71,6 +73,8 @@ const UNIT_PATTERN = /^[A-Za-z0-9@._:-]{1,256}$/;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const MAX_PRUNE_DAYS = 3650;
 const DASHBOARD_FILE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})\.json$/;
+const LOG_FILE_PATTERN = /\.log$/;
+const LOG_SCAN_MAX_DEPTH = 4;
 
 export const HEALTHZ_URLS = {
   staging: 'http://127.0.0.1:8782/healthz',
@@ -181,6 +185,106 @@ export async function defaultFetchHealthz(url, timeoutMs = HEALTHZ_TIMEOUT_MS) {
       error: name === 'TimeoutError' || name === 'AbortError' ? 'タイムアウト' : '接続できません',
     };
   }
+}
+
+/** journalctl --disk-usage の出力（"… take up 453.5M in the file system."）からバイト数を取り出す。 */
+export function parseJournalDiskUsage(text) {
+  if (typeof text !== 'string') return null;
+  const matched = /take up\s+([0-9]+(?:\.[0-9]+)?)\s*([BKMGT]?)\s+in the file system/i.exec(text);
+  if (matched === null) return null;
+  const value = Number(matched[1]);
+  const unit = (matched[2] ?? 'B').toUpperCase();
+  const exponent = unit === 'B' ? 0 : 'KMGT'.indexOf(unit) + 1;
+  if (!Number.isFinite(value) || value < 0 || exponent < 0) return null;
+  // systemd の表示は 1024 進（K/M/G/T）なので、同じ基数でバイトへ直す。
+  return Math.round(value * 1024 ** exponent);
+}
+
+/** バイト数を人が読める形（1024 進）にする。 */
+export function formatBytes(bytes) {
+  if (!Number.isFinite(bytes) || bytes < 0) return '-';
+  const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
+  let value = bytes;
+  let index = 0;
+  while (value >= 1024 && index < units.length - 1) {
+    value /= 1024;
+    index += 1;
+  }
+  return index === 0 ? `${Math.round(value)} ${units[0]}` : `${Math.round(value * 10) / 10} ${units[index]}`;
+}
+
+/** journald の使用量を読む（システム → ユーザーの順に試す。読めない場合は available=false）。 */
+async function loadJournaldUsage(run) {
+  const read = async (args) => {
+    const result = await run('journalctl', args);
+    if (!result.ok) return null;
+    const bytes = parseJournalDiskUsage(result.stdout);
+    if (bytes === null) return null;
+    return { bytes, human: formatBytes(bytes) };
+  };
+  const system = await read(['--disk-usage']);
+  if (system !== null) {
+    return { available: true, scope: 'system', bytes: system.bytes, human: system.human, error: null };
+  }
+  // 一般ユーザーでは system journal のサイズを出せないことがある（Hint だけ返る）。ユーザー journal を使う。
+  const user = await read(['--user', '--disk-usage']);
+  if (user !== null) {
+    return { available: true, scope: 'user', bytes: user.bytes, human: user.human, error: null };
+  }
+  return { available: false, scope: null, bytes: null, human: null, error: '取得できません' };
+}
+
+/** 状態ディレクトリ配下の *.log の通常ファイルだけを再帰的に合計する（symlink は追わない）。 */
+function scanLogFiles(root) {
+  let bytes = 0;
+  let files = 0;
+  let errors = 0;
+  const walk = (dir, depth) => {
+    let names;
+    try {
+      names = readdirSync(dir);
+    } catch {
+      errors += 1;
+      return;
+    }
+    for (const name of names) {
+      const path = join(dir, name);
+      let stat;
+      try {
+        stat = lstatSync(path);
+      } catch {
+        errors += 1;
+        continue;
+      }
+      if (stat.isSymbolicLink()) continue;
+      if (stat.isDirectory()) {
+        if (depth < LOG_SCAN_MAX_DEPTH) walk(path, depth + 1);
+        continue;
+      }
+      if (!stat.isFile() || !LOG_FILE_PATTERN.test(name)) continue;
+      bytes += stat.size;
+      files += 1;
+    }
+  };
+  walk(root, 0);
+  return { bytes, files, errors };
+}
+
+/** 両環境のアプリログ（*.log）の合計。ディレクトリが無ければ 0 件として扱う。 */
+export function readAppLogUsage(dirs) {
+  const result = { staging: null, production: null, totalBytes: 0, totalHuman: '0 B' };
+  for (const environment of dirs) {
+    const scan = scanLogFiles(environment.dir);
+    result[environment.name] = {
+      bytes: scan.bytes,
+      human: formatBytes(scan.bytes),
+      files: scan.files,
+      error: scan.errors > 0 ? '一部を読めません' : null,
+    };
+  }
+  result.totalBytes = result.staging.bytes + result.production.bytes;
+  result.totalHuman = formatBytes(result.totalBytes);
+  return result;
 }
 
 /** 状態ディレクトリ（テストは homeDir を差し替える）。 */
@@ -542,12 +646,14 @@ export async function buildDashboard(options = {}) {
   const dirs = environmentDirs(options.homeDir ?? homedir());
   const warnings = [];
 
-  const [alerts, snapshot, timers, majorUnits] = await Promise.all([
+  const [alerts, snapshot, timers, majorUnits, journald] = await Promise.all([
     loadAlertsReport(run),
     loadSloProgress(run),
     loadTimers(run),
     loadMajorUnits(run),
+    loadJournaldUsage(run),
   ]);
+  const appLogs = readAppLogUsage(dirs);
 
   const healthz = {};
   for (const environment of dirs) {
@@ -583,6 +689,12 @@ export async function buildDashboard(options = {}) {
   if (!snapshot.ok) warnings.push('health-snapshot --judge を実行できないため、SLO 30 日進捗を表示できません');
   if (!timers.available) warnings.push(`timer 一覧を取得できません（${timers.error}）`);
   if (!majorUnits.available) warnings.push(`主要 unit の結果を取得できません（${majorUnits.error}）`);
+  if (!journald.available) warnings.push('journald の使用量を取得できません');
+  for (const environment of dirs) {
+    if (appLogs[environment.name].error !== null) {
+      warnings.push(`${environment.name}: アプリログの一部を読めません（${appLogs[environment.name].error}）`);
+    }
+  }
 
   const availability24h = { available: alerts.ok, staging: null, production: null };
   const backups = { available: alerts.ok, staging: null, production: null };
@@ -658,6 +770,8 @@ export async function buildDashboard(options = {}) {
     failedUnits,
     majorUnits: { available: majorUnits.available, items: majorUnits.items },
     upcoming: buildUpcoming(timers, now),
+    journald,
+    appLogs,
     warnings,
   };
   return report;
@@ -758,6 +872,18 @@ export function formatDashboard(report) {
     }
     lines.push(`${name.padEnd(11)}: 最新 ${entry.latestAt}（${show(entry.ageMinutes)} 分前）`);
   }
+
+  lines.push('');
+  lines.push('## ログ使用量');
+  if (report.journald.available) {
+    const scope = report.journald.scope === 'user' ? 'ユーザー journal' : 'システム journal';
+    lines.push(`journald    : ${report.journald.human}（${scope}）`);
+  } else {
+    lines.push('journald    : 取得できません');
+  }
+  lines.push(
+    `アプリログ  : staging ${report.appLogs.staging.human}（${report.appLogs.staging.files} 件）/ 本番 ${report.appLogs.production.human}（${report.appLogs.production.files} 件）合計 ${report.appLogs.totalHuman}`,
+  );
 
   lines.push('');
   lines.push('## timer・失敗 unit');
