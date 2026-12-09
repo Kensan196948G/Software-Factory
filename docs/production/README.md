@@ -82,8 +82,8 @@
 - [71-perf-20261208.md](71-perf-20261208.md) — 一覧（list-filter）の性能再測（2026-12-08）
 - [72-batch3-notification-20261208.md](72-batch3-notification-20261208.md) — バッチ3 通知（メール通知の実装・B3-2）2026-12-08
 - [74-batch4-ops-20261208.md](74-batch4-ops-20261208.md) — バッチ4 運用整備（SLO 保持の実削除確認・public-endpoint 記録の月次ローテーション）2026-12-08
-- [74-business-acceptance-checklist-20261208.md](74-business-acceptance-checklist-20261208.md) — 本番 業務受入 チェックリスト（2026-12-08）
-- [75-gate-application-draft-20261208.md](75-gate-application-draft-20261208.md) — 品質門禁 申請・承認ドラフト（2026-12-08 18:45 JST）
+- [74-business-acceptance-checklist-20261208.md](74-business-acceptance-checklist-20261208.md) — 本番 業務受入 チェックリスト（2026-12-08 作成、2026-12-09 更新）
+- [75-gate-application-draft-20261208.md](75-gate-application-draft-20261208.md) — 品質門禁 申請・承認ドラフト（2026-12-09 更新）
 - [77-batch5-ops-20261208.md](77-batch5-ops-20261208.md) — バッチ5 運用整備（RTO 訓練の週次 timer・public-endpoint の実削除確認・runbook 更新）2026-12-08
 - [78-docs-consistency-20261208.md](78-docs-consistency-20261208.md) — ドキュメント整合の監査（2026-12-08）
 - [79-batch5-result-20261208.md](79-batch5-result-20261208.md) — バッチ5 実施記録（2026-12-08 / RTO週次化・索引生成・通知雛形・24h集計・文書整合）
@@ -100,3 +100,5 @@
 - [90-batch8-docs-20261209.md](90-batch8-docs-20261209.md) — バッチ8 ドキュメント整合（2026-12-09）
 - [91-batch8-result-20261209.md](91-batch8-result-20261209.md) — バッチ8 実施記録（2026-12-09 / 運用ダッシュボード・autofollow診断・初回確認手順）
 - [92-batch9-ops-20261209.md](92-batch9-ops-20261209.md) — バッチ9 運用整備（運用ダッシュボードの常設 timer・初回確認手順の追記）2026-12-09
+- [93-batch9-dev-20261209.md](93-batch9-dev-20261209.md) — バッチ9 開発記録（運用ダッシュボードの保存と保持）2026-12-09
+- [94-batch9-docs-20261209.md](94-batch9-docs-20261209.md) — バッチ9 ドキュメント整合（2026-12-09）
