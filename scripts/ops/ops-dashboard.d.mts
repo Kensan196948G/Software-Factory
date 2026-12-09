@@ -9,7 +9,8 @@ export const HEALTHZ_URLS: { staging: string; production: string };
 export const MAJOR_UNITS: ReadonlyArray<{ unit: string; label: string }>;
 export const USAGE: string;
 
-export type ParseArgsResult = { help: true } | { error: string } | { options: { json: boolean } };
+export type ParseArgsResult =
+  { help: true } | { error: string } | { options: { json: boolean; write: boolean; pruneDays: number } };
 
 export function parseArgs(argv: string[]): ParseArgsResult;
 
@@ -133,6 +134,46 @@ export function defaultRunCommand(file: string, args: string[], timeoutMs?: numb
 export function defaultFetchHealthz(url: string, timeoutMs?: number): Promise<HealthzResult>;
 
 export function buildDashboard(options?: DashboardOptions): Promise<DashboardReport>;
+
+export interface DashboardDirectoryOptions {
+  env?: Record<string, string | undefined>;
+  homeDir?: string;
+}
+
+export function dashboardDirectory(options?: DashboardDirectoryOptions): string;
+
+export function writeDashboardReport(report: DashboardReport, dir: string, now: number): string;
+
+export interface PruneResult {
+  scanned: number;
+  deleted: number;
+  errors: number;
+}
+
+export function pruneDashboardReports(
+  dir: string,
+  pruneDays: number,
+  now: number,
+  options?: { unlink?: (path: string) => void },
+): PruneResult;
+
+export interface MaintenanceOptions extends DashboardDirectoryOptions {
+  now?: number;
+  dir?: string;
+  write?: boolean;
+  pruneDays?: number;
+  unlink?: (path: string) => void;
+}
+
+export interface MaintenanceResult {
+  ok: boolean;
+  dir: string;
+  file: string | null;
+  deleted: number;
+  errors: string[];
+}
+
+export function maintainDashboard(report: DashboardReport, options?: MaintenanceOptions): MaintenanceResult;
 
 export function buildUpcoming(
   timers: { items: Array<{ unit: string; nextAt: string | null }> },
