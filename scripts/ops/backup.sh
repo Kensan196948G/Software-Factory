@@ -13,6 +13,8 @@ umask 077
 
 # shellcheck source=scripts/ops/lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+# shellcheck source=scripts/ops/lib/backup-retention.sh
+source "$OPS_DIR/lib/backup-retention.sh"
 
 ops_use_node
 ops_load_db
@@ -74,16 +76,14 @@ if [[ -n "${MIRAI_SF_OFFSITE_CMD:-}" ]]; then
   fi
 fi
 
-# 世代管理。この手順で作ったファイル名だけを対象にする（手動の dump には触らない）
-removed=0
-while IFS= read -r -d '' old; do
-  rm -f -- "$old"
-  removed=$((removed + 1))
-done < <(find "$dir" -maxdepth 1 -type f -regextype posix-extended \
-  -regex ".*/$OPS_DB_NAME-[0-9]{8}T[0-9]{6}Z\.(dump|manifest\.tsv)" \
-  -mmin +"$((retention * 1440))" -not -name "$base.*" -print0)
+# 世代管理。この手順で作ったファイル名だけを対象にする（手動の dump には触らない）。
+# dump/manifest を消したら、対応する R2 送信マーカー（<base>.dump.r2.json）も、dump が無いことを
+# 確かめてから消す（B10-6。マーカーだけが残り続けるのを防ぐ）。
+backup_prune_old_backups "$dir" "$OPS_DB_NAME" "$base" "$retention"
+removed="$BACKUP_PRUNE_REMOVED_FILES"
+removed_markers="$BACKUP_PRUNE_REMOVED_MARKERS"
 
-log "backup OK db=$OPS_DB_NAME file=$dump size=$(stat -c %s "$dump") tables=$(grep -vc '^#' "$manifest") removed_old_files=$removed retention_days=$retention offsite=$offsite"
+log "backup OK db=$OPS_DB_NAME file=$dump size=$(stat -c %s "$dump") tables=$(grep -vc '^#' "$manifest") removed_old_files=$removed removed_old_markers=$removed_markers retention_days=$retention offsite=$offsite"
 if [[ -n "${MIRAI_SF_OFFSITE_CMD:-}" && "$offsite" == 0 ]]; then
   exit 4
 fi
