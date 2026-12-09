@@ -212,6 +212,12 @@ pnpm ops:prod:rollback <戻し先SHA>
 - 失敗は `systemctl --user --failed` と `journalctl --user -u mirai-sf-prod-healthcheck` で見る。
   失敗はローカル記録（`alerts.jsonl`＋journal err）へ残る（§10）。外部通知は webhook / メール送信の実装があるが、宛先未設定のため実送信は未実施（`66`/`72`/`76`。§10・§12-4）。通知送信自体に Access サービストークンは不要。Access 認証付きの公開経路監視は別課題であり、最小権限の機械認証を設計してから追加する。現行のサービストークン認証は ACCESS_ALLOWED_EMAILS の先頭（なければ seed 管理者メール）の利用者へマッピングし、その権限を引き継ぐため、本番監視用として安易に有効化しない。
 - Staging は従来どおり `mirai-sf-healthcheck.timer`（8782・`environment=staging`）。本番と混在させない。
+- **Staging 自動追従（autofollow）の失敗時の見方**（2026-12-09 追加。B8-3）: `mirai-sf-autofollow` が失敗すると、
+  journal に「失敗段階」（fetch・exact-main CI ゲート・release.sh・配備後の healthz/current の確認・rollback）と
+  release.sh の終了コード、release.sh 側ログの固定分類の行（`[release] …`。URL・メール・接続文字列は伏字）が出る。
+  まず `autofollow 終了: action=failed exit=… 失敗段階=…` の行で段階を見て、詳細は
+  `journalctl --user -u mirai-sf-autofollow --since '-30min' --no-pager` で確認する。**リトライはしない**
+  （fail-closed。次の 10 分の実行で再確認する）。成功・skip（exit 75）の出力と挙動は従来どおり。
 
 ```bash
 # 設置・確認（初回だけ。ユニットは deploy/systemd/ から複製）
@@ -702,6 +708,41 @@ cd /mnt/storage/Software-Factory/Software-Factory
 bash scripts/ops/audit-archive-run.sh        # Staging（既定は preview.conf。出力先は設定/既定に従う）
 MIRAI_SF_ENV_FILE="$HOME/.config/mirai-sf/prod.conf" bash scripts/ops/audit-archive-run.sh   # 本番
 ```
+
+#### 初回自動実行の確認（2026-12-10 03:40 / 03:50）
+
+- 対象: Staging 03:40（`mirai-sf-audit-archive.timer`）と本番 03:50（`mirai-sf-prod-audit-archive.timer`）。
+  有効化後の**初回**は、次の順で「実行された・壊していない」を確認する。**アーカイブは追記と古いファイルの
+  削除だけで、DB の行は消さない**。
+- 出力先は §15-1 の優先順位どおり（Staging は設定ファイルの値がある場合はそのディレクトリ。実測では
+  `~/.local/state/mirai-sf/audit-staging`、本番は `~/.local/state/mirai-sf-prod/audit`）。
+
+```bash
+# 1. timer の有効・前回/次回時刻
+systemctl --user list-timers --all | grep -E 'audit-archive'
+
+# 2. 実行結果（Result=success / ExecMainStatus=0）と JSON 1 行
+journalctl --user -u mirai-sf-audit-archive -n 30 --no-pager
+journalctl --user -u mirai-sf-prod-audit-archive -n 30 --no-pager
+
+# 3. アーカイブ（0600・サイズ>0）。ファイル名は UTC の日付（03:40 JST = 前日 18:40 UTC）
+ls -l ~/.local/state/mirai-sf/audit-staging/audit-*.jsonl.gz
+ls -l ~/.local/state/mirai-sf-prod/audit/audit-*.jsonl.gz
+stat -c '%a %s %n' ~/.local/state/mirai-sf/audit-staging/audit-*.jsonl.gz   # 600 であること（同様に本番も）
+
+# 4. state.json の lastId が進んでいること（新しい行が無い回は archived=0・lastId 不変で正常）
+cat ~/.local/state/mirai-sf/audit-staging/state.json
+cat ~/.local/state/mirai-sf-prod/audit/state.json
+
+# 5. audit_log の件数が減っていないこと（読み取りのみ。接続文字列は表示しない）
+node scripts/ops/with-env.mjs bash -c 'psql "$DATABASE_URL" -X -At -c "select count(*) from audit_log"'
+MIRAI_SF_ENV_FILE="$HOME/.config/mirai-sf/prod.conf" node scripts/ops/with-env.mjs bash -c \
+  'psql "$DATABASE_URL" -X -At -c "select count(*) from audit_log"'
+```
+
+- 判定: timer の前回実行が 03:40/03:50 にあること、journal の JSON が `"ok":true` であること、アーカイブが
+  0600 であること、`state.json` の `lastId` が DB の `max(id)` と一致すること、DB の件数が実行前後で
+  減っていないこと（増加は通常の監査ログ追記）。`archived=0` は「新しい行が無かった」だけで異常ではない。
 
 ### 15-2. 受入の `--wait-healthcheck`
 
