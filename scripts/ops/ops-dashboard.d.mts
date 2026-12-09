@@ -55,6 +55,26 @@ export interface HealthcheckState {
 
 export function readHealthcheck(dir: string, now: number): HealthcheckState;
 
+export function parseJournalDiskUsage(text: string): number | null;
+
+export function formatBytes(bytes: number): string;
+
+export interface AppLogUsage {
+  staging: AppLogEnvironment;
+  production: AppLogEnvironment;
+  totalBytes: number;
+  totalHuman: string;
+}
+
+export interface AppLogEnvironment {
+  bytes: number;
+  human: string;
+  files: number;
+  error: string | null;
+}
+
+export function readAppLogUsage(dirs: EnvironmentDir[]): AppLogUsage;
+
 export interface DashboardOptions {
   now?: number;
   runCommand?: CommandRunner;
@@ -126,6 +146,14 @@ export interface DashboardReport {
     restoreDrill: Array<{ unit: string; nextAt: string | null }>;
     securityAudit: { source: string; workflow: string; schedule: string | null; nextAt: string | null; note: string | null };
   };
+  journald: {
+    available: boolean;
+    scope: 'system' | 'user' | null;
+    bytes: number | null;
+    human: string | null;
+    error: string | null;
+  };
+  appLogs: AppLogUsage;
   warnings: string[];
 }
 

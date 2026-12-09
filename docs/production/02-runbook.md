@@ -802,6 +802,8 @@ node scripts/ops/slo-monthly.mjs --write              # 前月を評価して mo
   `~/.local/state/mirai-sf/dashboard/YYYY-MM-DD.json`（0600・ディレクトリ 0700）へ保存する。30 日より古い
   `YYYY-MM-DD.json` は削除する（30 日分を保持）。標準出力は**要約 1 行（保存先のみ）**で、画面/JSON は journal に
   出さない。読取り専用の集計で、サービス・DB・unit・Cloudflare は変更しない。
+- 画面/JSON には **journald の使用量**（`journalctl --disk-usage` の数値。読めない場合は `--user` を使う）と
+  **アプリのログサイズ**（状態ディレクトリ配下の `*.log`）も出る（B10-3）。
 - **有効化の順序**: `ops-dashboard.mjs` の `--write` / `--prune-days` が main へ入ってから有効化する
   （未実装のまま実行すると exit 1。`OnFailure` で `alerts.jsonl` に残る）。
 - 手動で同じことをする（リポジトリ root）:
