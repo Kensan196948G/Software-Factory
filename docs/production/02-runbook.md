@@ -134,7 +134,7 @@ journalctl --user -u mirai-sf-prod-backup -u mirai-sf-prod-restore-drill -n 40 -
 
 **機械的に確認できる項目（1・2・9 の一部）は `pnpm ops:prod:acceptance <SHA>` でまとめて検証できる**（2026-11-06 追加）。healthz/readyz・commit 一致・unit 状態・起動以降の 5xx・healthcheck の状態・R2 の直近世代を一度に確認し、全項目 PASS なら exit 0、FAIL があれば exit 1、引数不正は exit 2 を返す。下表の 4〜8（人の操作・業務フロー）は従来どおり個別に実施する。
 
-**デプロイ直後の `healthCommit` の 5 分窓**: healthcheck は 5 分間隔のため、切替直後は `healthcheck.json` の `healthCommit` が旧 SHA のことがある。`ops:prod:acceptance` は healthCommit 一致を検査するので、healthcheck を 1 回実行するか次の 5 分実行を待つ（詳細は `03` §4.5）。バッチ7で `--wait-healthcheck <秒>` を追加済み（15 秒間隔・既定 0。`pnpm ops:prod:acceptance <sha> --wait-healthcheck 360`）。バッチ7の ops 追記（§14）も参照。
+**デプロイ直後の `healthCommit` の 5 分窓**: healthcheck は 5 分間隔のため、切替直後は `healthcheck.json` の `healthCommit` が旧 SHA のことがある。`ops:prod:acceptance` は healthCommit 一致を検査するので、healthcheck を 1 回実行するか次の 5 分実行を待つ（詳細は `03` §4.5）。バッチ7で `--wait-healthcheck <秒>` を追加済み（15 秒間隔・既定 0。`pnpm ops:prod:acceptance <sha> --wait-healthcheck 360`）。バッチ7の ops 追記（§15-2）も参照。
 
 **Staging でも同じ検査を使える**（本番前の事前確認。Staging は R2 送信の対象外なので `--skip-offsite`）:
 
@@ -680,7 +680,7 @@ node scripts/ops/public-endpoint-check.mjs --keep-months 24 --dry-run   # 削除
 
 - `mirai-sf-audit-archive.timer`（毎日 03:40 JST）と `mirai-sf-prod-audit-archive.timer`（毎日 03:50 JST）が、
   それぞれ `mirai-sf-audit-archive.service` / `mirai-sf-prod-audit-archive.service` を実行する（oneshot。
-  有効化は Lead）。`WorkingDirectory` は常設のチェックアウト（`%h/Projects/Software-Factory-Project`）。
+  2026-12-09 に実機へ配備・有効化済み）。`WorkingDirectory` は常設のチェックアウト（`%h/Projects/Software-Factory-Project`）。
 - 実行内容は `scripts/audit-archive.ts`（`scripts/ops/audit-archive-run.sh` 経由）。**audit_log は追記のみで
   DB の行は消さない**。前回までに出した最大 id（アーカイブ先の `state.json` の `lastId`）以降の**差分だけ**を
   `audit-YYYY-MM-DD.jsonl.gz`（**UTC の日付**。同日の再実行は追記）として `AUDIT_ARCHIVE_DIR` へ出す。
@@ -709,7 +709,7 @@ MIRAI_SF_ENV_FILE="$HOME/.config/mirai-sf/prod.conf" bash scripts/ops/audit-arch
   （バッチ7、dev 担当。既存の位置引数・他のフラグは変えない）。
 - 待つ対象は `--state-dir` の `healthcheck.json` の **`healthCommit` が対象 SHA と一致する**こと。
   **15 秒間隔**で待つ（既定は 0＝待たない）。`/healthz` の応答ではなく state ファイルの commit を見る。
-- 上限は指定秒（例 360 秒＝6 分。healthcheck は 5 分間隔）。**タイムアウトしても評価は続行**し、
+- 上限は指定秒（指定できるのは 0〜3600 秒。例 360 秒＝6 分。healthcheck は 5 分間隔）。**タイムアウトしても評価は続行**し、
   `healthcheck: healthCommit が対象 SHA と一致` の項目が FAIL になる（FAIL を隠さない）。合否の基準自体は
   変えない。
 - 使いどころ: デプロイ直後（healthcheck の次回実行まで最大 5 分）に受入を実行するとき。
@@ -719,17 +719,17 @@ cd /mnt/storage/Software-Factory/Software-Factory
 pnpm ops:prod:acceptance <sha> --wait-healthcheck 360
 ```
 
-- 実装は dev 担当の変更で、2026-12-09 時点の本 worktree には未収載（確定仕様に基づく記載。`84`）。
+- **2026-12-09 に main `4e295a11` へマージ済み**。`87` §5 の配備後受入で `--wait-healthcheck 360` を指定し **14/14 PASS（exit 0）**。
 
 ### 15-3. SLO の月次評価（毎月 1 日 08:00）
 
 - `mirai-sf-slo-monthly.timer` が `mirai-sf-slo-monthly.service` を**毎月 1 日 08:00 JST** に実行する
-  （oneshot。有効化は Lead）。`WorkingDirectory` は常設のチェックアウト。
+  （oneshot。2026-12-09 に実機へ配備・有効化済み）。`WorkingDirectory` は常設のチェックアウト。
   `ExecStart=/usr/bin/env node scripts/ops/slo-monthly.mjs --write`。**DB は使わない**（state ファイルの
   読み取りのみ）。
 - 実行方法: `node scripts/ops/slo-monthly.mjs [--month YYYY-MM] [--json] [--write]`。
-  `--month` で対象月を指定でき、既定は**前月（JST の暦月）**。`pnpm` の script 名 `ops:slo-monthly` は
-  Lead が `package.json` に追加予定。
+  `--month` で対象月を指定でき、既定は**前月（JST の暦月）**。`pnpm ops:slo-monthly` も
+  `package.json` に追加済み（main `4e295a11`）。
 - 出力: 既定はテキスト要約、`--json` は JSON、`--write` で
   `~/.local/state/mirai-sf/slo/monthly-YYYY-MM.json`（0600・ディレクトリ 0700）へ書く。
 - 評価内容: 前月の本番・Staging の可用性（成功率・サンプル数・連続失敗の最大・対象日数）。30 日分未満は
@@ -738,8 +738,7 @@ pnpm ops:prod:acceptance <sha> --wait-healthcheck 360
   揃った環境だけ」99.5% と比較する。本節の月次評価は**暦月（前月）で括る**別のコマンド（バッチ7）。
 - 秘密・個人情報は出さない（件数・成功率・時刻だけ）。失敗した unit は `OnFailure` で `alerts.jsonl` に
   残る（§10）。
-- 実装は dev 担当の変更で、2026-12-09 時点の本 worktree には未収載（確定仕様に基づく記載。timer は
-  バッチ7で追加した。`84`）。
+- **2026-12-09 に main `4e295a11` へマージ済み**。2026-11 の実機評価はデータなしで `insufficient`（`87` §4・`85` §4）。初回の実評価は 2027-01-01 08:00（前月 12 月分）。
 
 ```bash
 cd /mnt/storage/Software-Factory/Software-Factory
