@@ -820,6 +820,36 @@ ls -l ~/.local/state/mirai-sf/dashboard/"$(TZ=Asia/Tokyo date +%F).json"
   標準エラーへ出す（保存先が無い場合は「--write の実装を確認」のエラー）。過去分は `--prune-days 30` で
   30 日分だけ残る（削除は `YYYY-MM-DD.json` の通常ファイルだけ）。
 
+#### 16-1-1. journald の保持方針（推奨・未適用。2026-12-09 確認）
+
+- 実測（2026-12-09 17:05 JST・読取りのみ）: `journalctl --disk-usage` と `journalctl --user --disk-usage` は
+  どちらも **2.3G**。ダッシュボードの表示は同時刻で **2.2 GiB**（journalctl の集計と実ファイルは一致しない。
+  `/var/log/journal` の実使用は `du` で **3.2G**・見かけ 3.9G、ディスク空き **692 GiB**）。
+- 明示設定（ホスト全体）: `/etc/systemd/journald.conf` は既定のみ（有効行なし）。drop-in が 3 つあり、
+  `systemd-analyze cat-config systemd/journald.conf` の**最後の指定が有効**:
+  - `/etc/systemd/journald.conf.d/99-size-limit.conf`: `SystemMaxUse=2G` / `SystemKeepFree=1G` / `RuntimeMaxUse=200M`
+  - `/etc/systemd/journald.conf.d/maxsize.conf`: `SystemMaxUse=500M` / `SystemKeepFree=2G` / `MaxFileSec=1week`
+  - `/usr/lib/systemd/journald.conf.d/syslog.conf`: `ForwardToSyslog=yes`
+  - `/etc/systemd/journald.conf.d/zz-ai-cos-retention.conf`: `SystemMaxUse=4G` / `SystemKeepFree=8G` / `MaxRetentionSec=14day`
+  - 有効値: `SystemMaxUse=4G` / `SystemKeepFree=8G` / `MaxRetentionSec=14day` / `MaxFileSec=1week` /
+    `RuntimeMaxUse=200M` / `ForwardToSyslog=yes`。`~/.config/systemd/user/journald.conf` は無い。
+- **推奨（未適用。設定は変更していない）**: 現状維持（4G 上限・14 日保持）。現在 2.3G は上限内で、ディスク空きも
+  十分。ダッシュボードの journald 使用量が **3.0G** を超えたら原因を確認し、4G に近づく前に
+  `journalctl --vacuum-size=3G` 等の運用判断（または上限の見直し）を行う。
+- 上限を下げる場合の例（未適用・要承認）: 既存の `zz-ai-cos-retention.conf` を `SystemMaxUse=3G` 等へ変更する。
+  **ホスト全体（他プロジェクトのログ）に影響する**ため、みらいSF 単独の drop-in 追加はしない。
+  - リスク: 上限引き下げで 14 日未満でも古いログが vacuum され、障害調査・監査の証跡が減る。
+    `systemctl restart systemd-journald` でホスト全体のログ収集が数秒止まる。ForwardToSyslog 先（rsyslog）の
+    容量にも影響し得る。
+  - 手順（適用する場合だけ。今回は未適用）: 設定ファイルをバックアップ → 値を変更 →
+    `systemctl restart systemd-journald` → `journalctl --disk-usage` と `journalctl --verify` で確認。
+  - ロールバック: バックアップから戻す（または追加した drop-in を削除）→ `systemctl restart systemd-journald` →
+    `journalctl --disk-usage` で戻りを確認。
+- アプリの実測ログ（`~/.local/state/mirai-sf/evidence/` 配下の `*.log`）: **17 件・348,143 バイト（340 KiB）**。
+  内訳: 直下 14 件・315,739 バイト（2026-11-09）、`release-readiness-20261113/` 3 件・32,404 バイト（2026-11-13）。
+  本番側に `evidence/` は無い（0 件）。**保持推奨（削除しない）**: 性能・受入の証跡で小さい。削除・アーカイブは
+  所有者の判断（自動削除はしない）。
+
 ### 16-2. 初回の復元・RTO 訓練の確認（2026-12-13 03:30 / 04:30 / 05:30）
 
 - 2026-12-13（日曜）に初回の週次 timer が動く。対象と期待値:
