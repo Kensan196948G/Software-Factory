@@ -164,7 +164,7 @@ pnpm ops:prod:acceptance <SHA> --base-url http://127.0.0.1:8782 --db mirai_sf \
 - **オフサイト（Cloudflare R2、ADR §8-7 の決定）**: `prod.conf` の `MIRAI_SF_OFFSITE_CMD=scripts/ops/offsite-r2.mjs` で、毎時の dump と manifest を非公開バケット `mirai-sf-prod-backups`（APAC）へ送り、置いた実体を読み戻して **サイズと SHA-256 の一致**を確かめる。成功すると dump の隣に送信記録 `<dump>.r2.json`（バケット・キー・ハッシュ、0600）を残す。送信に失敗すると backup ユニットは **failed（終了コード 4）** になり、ローカルの dump は残る。認証は wrangler のログイン（OAuth）に依存する。R2 の S3 アクセスキーを用意できたら `rclone copyto` へ差し替える（`MIRAI_SF_OFFSITE_CMD` を差し替えるだけ）。
 - **オフサイトからの復元訓練**: `pnpm ops:prod:offsite-drill`。最新の送信記録の dump と manifest を **R2 から取り寄せ**、記録した SHA-256 と照合してから、`restore-drill.sh` と同じ手順（一時DBへ復元 → 件数・監査ハッシュ照合 → 一時DB削除）を実行する。「送れた」ではなく「R2 から復元できる」を確かめるための訓練。
   - 2026-11-03 実測: 取得・SHA-256 一致 → 復元 → 28 テーブル・件数一致・監査連鎖 verify 成功 → 一時DB削除。
-- 保持: DB の監査行は削除しない（追記のみ）。**ローカルの**ファイルの世代管理は `MIRAI_SF_BACKUP_RETENTION_DAYS`（既定14日。毎時だと最大 336 世代 = 約 43 MB）。
+- 保持: DB の監査行は削除しない（追記のみ）。**ローカルの**ファイルの世代管理は `MIRAI_SF_BACKUP_RETENTION_DAYS`（既定14日。毎時だと最大 336 世代 = 約 43 MB）。保持で dump を消すときは、対応する R2 送信マーカー（`<dump>.r2.json`）も、dump が無いことを確かめてから消す（B10-6。既存の孤児マーカーの一括削除は別判断）。
 - **セッション失効**: 旧セッションを条件つきで削除し、同じトランザクションで `audit_log` に記録する手順は [`19-ops-session-revoke.md`](19-ops-session-revoke.md)。`session` を直接 SQL で消さない（[`17`](17-staging-access-jwt-rollout-20261106.md) §3 の「監査の空白」を繰り返さない）。
 - **R2 側の保持規則は未設定として記録中**（アプリからは削除しない。最新のクラウド設定は適用前に再取得する）。毎時 128 KB として概算 **約 1.1 GB/年**。**保持日数と対象プレフィックスの承認後**に R2 ライフサイクル規則（例: 90 日で失効）を設定する。S3 アクセスキーは必須ではなく、[公式手順](https://developers.cloudflare.com/r2/buckets/object-lifecycles/)に従い Dashboard / Wrangler / Cloudflare API でも管理できる。期限超過の既存オブジェクトも削除対象になるため、未承認のまま有効化しない。
 
@@ -394,11 +394,13 @@ NODE_PATH=<repo>/node_modules node ~/.local/share/mirai-sf/ops/provision-roles.c
 | `mirai-sf-prod-audit-archive.timer`                              | 毎日 03:50              | 監査ログの日次アーカイブ（本番。§15-1）                                   |
 | `mirai-sf-slo-monthly.timer`                                     | 毎月 1 日 08:00         | SLO の月次評価（前月。§15-3）                                             |
 | `mirai-sf-dashboard.timer`                                       | 毎日 08:00              | 運用ダッシュボードの日次保存（§16-1）                                     |
+| `mirai-sf-resource-check.timer`                                  | 6 時間ごと（00/6:15）   | リソース監視（ディスク/inode/メモリ/load。B10-2）                         |
 
 - `health-snapshot` / `alerts-digest` / `slo-report` / `prod-reminders` / `autofollow` の 5 行は 2026-12-08 にこの表へ追記した（`mirai-sf-autofollow.timer` は既存の運用、`mirai-sf-slo-report.timer` は同日追加）。時刻と記録の詳細は §12-1、可用性レポートは §12-3。`mirai-sf-public-endpoint.timer` はバッチ3（同日）に追加した（§13-1）。
 - `mirai-sf-prod-rto-drill.timer` はバッチ5（同日）に追加した（§14-1）。
 - `mirai-sf-audit-archive.timer`・`mirai-sf-prod-audit-archive.timer`・`mirai-sf-slo-monthly.timer` は 2026-12-09（バッチ7）に追加した（§15）。
 - `mirai-sf-dashboard.timer` は 2026-12-09（バッチ9）に追加した（§16-1。`--write` の実装が main に入ってから有効化）。
+- `mirai-sf-resource-check.timer` は 2026-12-09（バッチ10）に追加した（B10-2。`96`）。
 - いずれも `Persistent=true` のため、**長期間止めた後に有効化すると即時実行される**。有効化前に負荷と時間帯を確認する。
 - 有効・次回時刻は `systemctl --user list-timers --all` で見る（unit の配備・有効化は Lead が行う）。
 
