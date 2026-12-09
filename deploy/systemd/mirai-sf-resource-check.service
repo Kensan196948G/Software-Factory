@@ -1,0 +1,22 @@
+# リソース監視（ディスク/inode/メモリ/load。B10-2）。
+# `scripts/ops/resource-check.mjs` がルート領域 `/` のディスク・inode 使用率、メモリの空き（MemAvailable）、
+# load average(1分) を取得し、閾値（ディスク/inode 80% 警告・90% 重大、メモリ空き 10% 未満警告・5% 未満重大、
+# load は CPU 数×2 超過警告・×4 超過重大）を判定する。読取り専用で、サービス・DB・unit・Cloudflare は変更しない。
+# 閾値超過は exit 1（oneshot unit が failed になり OnFailure で記録される）。ホスト名・IP・秘密は出さない。
+# 失敗したら mirai-sf-onfailure@.service でローカル記録（alerts.jsonl＋journal err）。runbook §10
+# 実行元は current ではなく常設のチェックアウト。有効化は Lead が行う。
+[Unit]
+Description=Mirai SF resource check (disk, inode, memory, load)
+After=network.target
+# 失敗したら mirai-sf-onfailure@.service でローカル記録（alerts.jsonl＋journal err）。runbook §10
+OnFailure=mirai-sf-onfailure@%n.service
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/.nvm/versions/node/v22.22.3/bin:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+WorkingDirectory=%h/Projects/Software-Factory-Project
+ExecStart=/usr/bin/env node scripts/ops/resource-check.mjs
+TimeoutStartSec=120
+SyslogIdentifier=mirai-sf-resource-check
+StandardOutput=journal
+StandardError=journal

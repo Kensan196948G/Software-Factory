@@ -1,0 +1,15 @@
+# リソース監視を 6 時間ごと（00:15 / 06:15 / 12:15 / 18:15 JST）に実行する（B10-2）。
+# 毎時のバックアップ・毎時 00 分の処理と重ならないよう 15 分に置く。
+# Persistent=true で停止・サスペンド中の回を再開後に 1 回だけ補う。
+# 有効化は Lead が行う（実機 unit の配備は repo 側の変更と分離する）。
+[Unit]
+Description=Resource check for Mirai SF every 6 hours (00/6:15 JST)
+
+[Timer]
+OnCalendar=*-*-* 00/6:15:00 Asia/Tokyo
+AccuracySec=1min
+Persistent=true
+Unit=mirai-sf-resource-check.service
+
+[Install]
+WantedBy=timers.target
