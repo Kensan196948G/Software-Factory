@@ -322,7 +322,7 @@ node scripts/ops/rpo-report.mjs --since 2026-11-03T09:00:00Z --json   # 機械�
 
 - **`--judge`（実装済み）**: `node scripts/ops/health-snapshot.mjs --report --days 30 --judge` で、30 日分のデータが揃った環境だけ `pass` / `fail` を判定する（バッチ6、`81` §3）。異なる UTC 日付 30 日以上・サンプル 30 件以上・不正データなしを満たし、成功率 99.5% 以上なら `pass`、未満なら `fail`（exit 1）。30 日未満・検証不能は `insufficient`（exit 0。データ不足を失敗にしない）。`--judge` を付けない従来の `--report` は `judgement: not-made` のままで、出力キーと終了コードは変えない。
 - **2026-12-09 07:30 の初回 SLO レポート**: 本番・Staging とも **375/375（100%）**、`availability-2026-12-09.json` 4080B。日付 2 日・期間 1.24 日のため `insufficient`（exit 0。06:02 の `--judge` でも 358/358 で insufficient）。30 日分が貯まるまで `pass` / `fail` は出さない（`83` §8-7）。
-- **`slo-monthly`（バッチ7で追加済み。main `4e295a11`）**: 月次評価を定期実行・記録する（`node scripts/ops/slo-monthly.mjs [--month YYYY-MM] [--json] [--write]`、毎月 1 日 08:00 の timer）。前月（JST の暦月）を対象に、30 日分が揃えば 99.5% と比較して pass/fail（fail は exit 1）、30 日未満は `insufficient`（exit 0）。2026-11 の実機評価はデータなしで insufficient（`87` §4・`85` §4）。詳細は `85` §4 と runbook §15-3。
+- **`slo-monthly`（バッチ7で追加済み。main `4e295a11`）**: 月次評価を定期実行・記録する（`node scripts/ops/slo-monthly.mjs [--month YYYY-MM] [--json] [--write]`、毎月 1 日 08:00 の timer）。前月（JST の暦月）を対象に、30 日分が揃えば 99.5% と比較して pass/fail（fail は exit 1）、30 日未満は `insufficient`（exit 0）。2026-11 の実機評価はデータなしで insufficient（`87` §4・`85` §4）。**2027-01-01 は 2026-12 月分（12/7 開始で 25 日分）のため insufficient。最初に 30 日分が揃うのは 2027-01 月分（31 日）で、初回の実評価は 2027-02-01。** 詳細は `85` §4 と runbook §15-3。
 
 ## 5. 未測定項目（と、その理由）
 
@@ -365,8 +365,8 @@ node scripts/ops/measure-slo.mjs --count 30 --collect --json > ~/slo-$(date +%Y%
 
 - **外形監視（公開 URL）**: `mirai-sf-public-endpoint.timer` が毎日 06:45 に公開 URL 2 本の 302/Access・ローカル healthz・tunnel を確認する（§13-1）。
 - **監査アーカイブ**: `mirai-sf-audit-archive.timer` 03:40（Staging）/ `mirai-sf-prod-audit-archive.timer` 03:50（本番）。初回は 2026-12-10。
-- **SLO 月次評価**: `mirai-sf-slo-monthly.timer` が毎月 1 日 08:00 に前月分を評価する。初回の実評価は 2027-01-01（前月 2026-12 月分）。2026-11 はデータなしで `insufficient`（`87` §4・`85` §4）。
-- **ダッシュボード**: `ops:dashboard`（読取り専用）はあるが、常設実行（毎朝 08:00 の oneshot）は**バッチ9で追加予定（本稿時点で main 未マージ）**。実装状況はバッチ9の ops/dev 記録を正とする。
+- **SLO 月次評価**: `mirai-sf-slo-monthly.timer` が毎月 1 日 08:00 に前月分を評価する。**2027-01-01 は 2026-12 月分（12/7 開始で 25 日分）で `insufficient`。初回の実評価は 2027-02-01（2027-01 月分、31 日）。** 2026-11 はデータなしで `insufficient`（`87` §4・`85` §4）。
+- **ダッシュボード**: `mirai-sf-dashboard.timer` が毎日 08:00 に `mirai-sf-dashboard.service` を実行し、`--write --prune-days 30` で日次 JSON を保存する（バッチ9 `36f22d86` で追加・有効化。初回 2026-12-10 08:00）。
 - **通知**: webhook / メールの実装済み。`notify.env` 未作成・宛先未設定・実送信未実施（§5）。
 
 ## 7. 検証（2026-11-04 JST）
