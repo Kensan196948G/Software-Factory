@@ -48,6 +48,8 @@ umask 077
 
 # shellcheck source=scripts/ops/lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+# shellcheck source=scripts/ops/lib/autofollow-log.sh
+source "$OPS_DIR/lib/autofollow-log.sh"
 
 dry_run=0
 for arg in "$@"; do
@@ -82,6 +84,10 @@ HEALTH_DBOK=""
 target=""
 previous=""
 
+# release.sh の出力を失敗診断に使うための一時ファイル（成功・skip の挙動は変えない）
+release_log=""
+trap 'rm -f -- "${release_log:-}"' EXIT
+
 # KEY=VALUE に相当する固定値だけを書く（SHA は 40 桁の 16 進、action は内部の列挙）。
 write_state() {
   local action="$1" code="$2" dir tmp db_ok=false prev_json=""
@@ -108,10 +114,24 @@ write_state() {
 }
 
 finish() {
-  local action="$1" code="$2"
+  local action="$1" code="$2" stage="${3:-}"
   write_state "$action" "$code" || log "注意: 状態ファイルを書き込めません（$state_file）"
-  log "autofollow 終了: action=$action exit=$code"
+  if [[ "$action" == failed && -n "$stage" ]]; then
+    log "autofollow 終了: action=$action exit=$code 失敗段階=$(autofollow_stage_label "$stage")"
+  else
+    log "autofollow 終了: action=$action exit=$code"
+  fi
   exit "$code"
+}
+
+# release.sh のログから、固定分類の行（伏字済み）だけを journal へ出す。
+# 秘密・接続文字列・メールは autofollow_sanitize_line が伏字にする。
+emit_release_diagnostics() {
+  local file="$1" line
+  [[ -n "$file" && -f "$file" ]] || return 0
+  while IFS= read -r line; do
+    log "[release] $line"
+  done < <(autofollow_release_diagnostic_lines "$file")
 }
 
 # /healthz を読み取り、HEALTH_* へ入れる。接続・JSON 不正は失敗。
@@ -250,12 +270,12 @@ log "autofollow 開始（mode=$([[ "$dry_run" == 1 ]] && echo check || echo depl
 
 if ! git -C "$repo" fetch --quiet origin main; then
   log "origin main を取得できません（古い情報で配備しないため中止）"
-  finish "failed" 1
+  finish "failed" 1 fetch
 fi
 target="$(git -C "$repo" rev-parse --verify --quiet 'refs/remotes/origin/main^{commit}' || true)"
 if [[ ! "$target" =~ ^[0-9a-f]{40}$ ]]; then
   log "origin/main の commit を特定できません"
-  finish "failed" 1
+  finish "failed" 1 target
 fi
 ops_assert_sha "$target"
 previous="$(ops_current_sha)"
@@ -265,14 +285,14 @@ log "current=${previous:-（なし）} origin/main=$target"
 if [[ -n "$previous" && "$previous" == "$target" ]]; then
   if ! probe_health; then
     log "current は origin/main と同じですが /healthz を読めません（$health_url）"
-    finish "failed" 1
+    finish "failed" 1 health
   fi
   if health_matches "$target"; then
     log "no-op: 追従済み（$(describe_health)）"
     finish "noop" 0
   fi
   log "current は origin/main と同じですが healthz が一致しません（$(describe_health)）"
-  finish "failed" 1
+  finish "failed" 1 health
 fi
 
 if [[ "$dry_run" == 1 ]]; then
@@ -331,7 +351,7 @@ if [[ "$gate" == 75 ]]; then
 fi
 if [[ "$gate" != 0 ]]; then
   log "exact-main CI が失敗または照会不能のため配備しません（exit 1）"
-  finish "failed" 1
+  finish "failed" 1 ci-gate
 fi
 
 log "配備を開始: ${previous:-（なし）} → $target（release.sh）"
@@ -339,10 +359,27 @@ code=0
 # .ops.lock はこのプロセスが保持しているので、release.sh 側では取り直さない。
 # CI ゲートはこのスクリプトで実施済み。呼び出し元の環境に MIRAI_SF_RELEASE_CI_GATE が残っていても
 # release.sh で二重照会しない（照会結果の 75 が release.sh 失敗→1 に化けるのを防ぐ）
-env -u MIRAI_SF_RELEASE_CI_GATE OPS_LOCK_HELD=1 bash "$release_script" "$target" || code=$?
+#
+# release.sh の出力は従来どおり journal へ流しつつ、失敗時の診断のために一時ファイルへも残す（tee）。
+# 成功・skip（exit 75）の出力と挙動は変えない。秘密は下の診断行で伏字にしてから出す。
+set +e
+if release_log="$(mktemp "${TMPDIR:-/tmp}/mirai-sf-autofollow-release.XXXXXX" 2>/dev/null)"; then
+  env -u MIRAI_SF_RELEASE_CI_GATE OPS_LOCK_HELD=1 bash "$release_script" "$target" 2>&1 | tee "$release_log"
+  code=${PIPESTATUS[0]}
+else
+  release_log=""
+  env -u MIRAI_SF_RELEASE_CI_GATE OPS_LOCK_HELD=1 bash "$release_script" "$target" || code=$?
+fi
+set -e
+if [[ "$code" != 0 ]]; then
+  if [[ "$code" == 3 ]]; then release_stage=release-migration; else release_stage=release; fi
+  log "release.sh が失敗しました（終了コード $code）"
+  log "失敗段階: $(autofollow_stage_label "$release_stage")（release.sh 終了コード=$code）"
+  emit_release_diagnostics "$release_log"
+fi
 if [[ "$code" == 3 ]]; then
   log "破壊的な可能性がある migration のため中止しました（DB も current も変更していません）"
-  finish "failed" 3
+  finish "failed" 3 release-migration
 fi
 
 if [[ "$code" == 0 ]]; then
@@ -354,13 +391,13 @@ if [[ "$code" == 0 ]]; then
   # release.sh は成功を返したが、独立した確認で合わない（current のずれ・health のずれ）
   log "配備後の確認に失敗しました（current=$(ops_current_sha) / $(describe_health)）"
   if recover_to_previous "$previous"; then
-    finish "failed" 1
+    log "失敗段階: $(autofollow_stage_label post-deploy-health)（直前のリリースへ戻しました）"
+    finish "failed" 1 post-deploy-health
   fi
-  finish "failed" 2
+  finish "failed" 2 rollback
 fi
 
-log "release.sh が失敗しました（終了コード $code）"
 if recover_to_previous "$previous"; then
-  finish "failed" 1
+  finish "failed" 1 release
 fi
-finish "failed" 2
+finish "failed" 2 rollback

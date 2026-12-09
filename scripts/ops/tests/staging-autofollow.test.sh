@@ -360,6 +360,7 @@ check "health 不一致で終了コード 1" assert_code 1
 check "直前のリリースへ rollback する" assert_rollback_called_with "$OLD"
 check "current が直前の commit に戻る" assert_current "$OLD"
 check "失敗をログに出す" assert_out_contains "配備後の確認に失敗"
+check "失敗段階（配備後の確認）を出す" assert_out_contains "失敗段階: 配備後の /healthz・current の確認"
 
 printf '\n== 4. 追従済みでも db.ok=false は異常 ==\n'
 setup_case dbfail
@@ -403,6 +404,10 @@ run_case fail
 check "release 失敗で終了コード 1" assert_code 1
 check "current は元のまま" assert_current "$OLD"
 check "release 失敗をログに出す" assert_out_contains "release.sh が失敗"
+check "失敗段階（release）を出す" assert_out_contains "失敗段階: release.sh"
+check "release.sh の終了コードを出す" assert_out_contains "release.sh 終了コード=1"
+check "release 側の固定分類行を出す" assert_out_contains "[release] fake release: ビルド失敗を模擬"
+check "終了行に失敗段階を添える" assert_out_contains "失敗段階=release.sh"
 
 printf '\n== 8. 不正なオプション ==\n'
 setup_case usage
@@ -456,6 +461,7 @@ check "environment 不一致で終了コード 1" assert_code 1
 check "直前のリリースへ rollback する" assert_rollback_called_with "$OLD"
 check "current が直前の commit に戻る" assert_current "$OLD"
 check "配備後の確認失敗をログに出す" assert_out_contains "配備後の確認に失敗"
+check "失敗段階（配備後の確認）を出す" assert_out_contains "失敗段階: 配備後の /healthz・current の確認"
 
 printf '\n== 13. 成功後に古い releases を整理する ==\n'
 setup_case prune
@@ -572,6 +578,7 @@ run_case ok
 check "run failure は終了コード 1" assert_code 1
 check "run failure は release.sh を呼ばない" assert_no_release
 check "failure をログに出す" assert_out_contains "成功していません"
+check "失敗段階（CI ゲート）を出す" assert_out_contains "失敗段階=exact-main CI ゲート"
 
 printf '\n== 22. 必須 job が未完了なら通さない ==\n'
 setup_case gate_job_pending

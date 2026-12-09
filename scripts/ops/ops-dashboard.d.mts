@@ -1,0 +1,142 @@
+/**
+ * scripts/ops/ops-dashboard.mjs の型（テストが import する）。
+ * 実装は .mjs のまま（単体で読める）にし、型だけをここに置く。
+ */
+
+export const TOOL: string;
+export const SLO_REQUIRED_DAYS: number;
+export const HEALTHZ_URLS: { staging: string; production: string };
+export const MAJOR_UNITS: ReadonlyArray<{ unit: string; label: string }>;
+export const USAGE: string;
+
+export type ParseArgsResult = { help: true } | { error: string } | { options: { json: boolean } };
+
+export function parseArgs(argv: string[]): ParseArgsResult;
+
+export interface CommandResult {
+  ok: boolean;
+  stdout: string;
+}
+
+export type CommandRunner = (file: string, args: string[], timeoutMs?: number) => Promise<CommandResult>;
+
+export interface HealthzResult {
+  reachable: boolean;
+  httpStatus: number;
+  status: string | null;
+  environment: string | null;
+  commit: string | null;
+  dbOk: boolean | null;
+  authStatus: string | null;
+  usersActive: number | null;
+  error: string | null;
+}
+
+export type HealthzFetcher = (url: string, timeoutMs?: number) => Promise<HealthzResult>;
+
+export interface EnvironmentDir {
+  name: 'staging' | 'production';
+  label: string;
+  dir: string;
+}
+
+export function environmentDirs(homeDir?: string): EnvironmentDir[];
+
+export interface HealthcheckState {
+  exists: boolean;
+  unreadable: string | null;
+  ok: boolean | null;
+  consecutiveFailures: number | null;
+  healthCommit: string | null;
+  checkedAt: string | null;
+  ageMinutes: number | null;
+}
+
+export function readHealthcheck(dir: string, now: number): HealthcheckState;
+
+export interface DashboardOptions {
+  now?: number;
+  runCommand?: CommandRunner;
+  fetchHealthz?: HealthzFetcher;
+  homeDir?: string;
+}
+
+export interface DashboardReport {
+  version: number;
+  tool: string;
+  generatedAt: string;
+  healthz: { staging: HealthzResult; production: HealthzResult };
+  healthcheck: { staging: HealthcheckState; production: HealthcheckState };
+  availability24h: {
+    available: boolean;
+    staging: {
+      samples: number;
+      successes: number;
+      successRatePercent: number | null;
+      maxConsecutiveFailures: number;
+      invalidLines: number;
+    } | null;
+    production: {
+      samples: number;
+      successes: number;
+      successRatePercent: number | null;
+      maxConsecutiveFailures: number;
+      invalidLines: number;
+    } | null;
+  };
+  sloProgress: {
+    available: boolean;
+    requiredDays: number;
+    staging: {
+      daysWithSamples: number;
+      requiredDays: number;
+      remainingDays: number;
+      spanDays: number | null;
+      judgement: string;
+      successRatePercent: number | null;
+    } | null;
+    production: {
+      daysWithSamples: number;
+      requiredDays: number;
+      remainingDays: number;
+      spanDays: number | null;
+      judgement: string;
+      successRatePercent: number | null;
+    } | null;
+  };
+  backups: {
+    available: boolean;
+    staging: { exists: boolean; latestAt: string | null; ageMinutes: number | null; unreadable: string | null } | null;
+    production: { exists: boolean; latestAt: string | null; ageMinutes: number | null; unreadable: string | null } | null;
+  };
+  timers: {
+    available: boolean;
+    count: number;
+    items: Array<{ unit: string; activates: string | null; nextAt: string | null; lastAt: string | null }>;
+    error: string | null;
+  };
+  failedUnits: { available: boolean; count: number; units: string[] };
+  majorUnits: {
+    available: boolean;
+    items: Array<{ unit: string; label: string; result: string | null; execMainStatus: string | null; lastRun: string | null }>;
+  };
+  upcoming: {
+    auditArchive: Array<{ unit: string; nextAt: string | null }>;
+    restoreDrill: Array<{ unit: string; nextAt: string | null }>;
+    securityAudit: { source: string; workflow: string; schedule: string | null; nextAt: string | null; note: string | null };
+  };
+  warnings: string[];
+}
+
+export function defaultRunCommand(file: string, args: string[], timeoutMs?: number): Promise<CommandResult>;
+
+export function defaultFetchHealthz(url: string, timeoutMs?: number): Promise<HealthzResult>;
+
+export function buildDashboard(options?: DashboardOptions): Promise<DashboardReport>;
+
+export function buildUpcoming(
+  timers: { items: Array<{ unit: string; nextAt: string | null }> },
+  now: number,
+): DashboardReport['upcoming'];
+
+export function formatDashboard(report: DashboardReport): string;
