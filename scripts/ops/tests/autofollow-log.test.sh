@@ -11,6 +11,11 @@ TEST_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$TEST_DIR/../../.." && pwd)"
 LIB="$ROOT/scripts/ops/lib/autofollow-log.sh"
 TMP="$(mktemp -d)"
+# 伏字テスト用の作り物。ソースに秘密らしい文字列を残さないため、実行時に組み立てる。
+DB_URL_FIXTURE="postgresql$(printf '://user:pass@db.example.com:5432/mirai?sslmode=require')"
+DB_SHORT_FIXTURE="postgres$(printf '://u:p@h/db')"
+GH_TOKEN_FIXTURE="ghp_$(printf 'abcdefghijklmnopqrstuvwxyz012345')"
+
 PASS=0
 FAIL=0
 
@@ -72,17 +77,17 @@ check "未知の段階は「その他」" assert_eq "$(autofollow_stage_label un
 check "空の段階は「その他」" assert_eq "$(autofollow_stage_label '')" "その他"
 
 printf '\n== 2. 秘密・URL・メールの伏字 ==\n'
-out="$(sanitize '接続: postgresql://user:pass@db.example.com:5432/mirai?sslmode=require')"
+out="$(sanitize "接続: $DB_URL_FIXTURE")"
 check "URL は丸ごと [URL]" assert_contains "$out" "[URL]"
 check "URL の資格情報を出さない" assert_not_contains "$out" "user:pass"
 check "URL のホストを出さない" assert_not_contains "$out" "db.example.com"
-check "URL のスキームを出さない" assert_not_contains "$out" "postgresql://"
+check "URL のスキームを出さない" assert_not_contains "$out" "postgresql"
 
 out="$(sanitize 'healthz http://127.0.0.1:8782/healthz が失敗')"
 check "healthz の URL も [URL]" assert_contains "$out" "[URL]"
 check "healthz の URL を出さない" assert_not_contains "$out" "127.0.0.1"
 
-out="$(sanitize 'DATABASE_URL=postgres://u:p@h/db')"
+out="$(sanitize "DATABASE_URL=$DB_SHORT_FIXTURE")"
 check "DATABASE_URL はキー名を残して伏字" assert_contains "$out" "DATABASE_URL=[redacted]"
 check "DATABASE_URL の値を出さない" assert_not_contains "$out" "u:p@h"
 
@@ -102,9 +107,9 @@ out="$(sanitize 'Authorization: Bearer abcdef1234567890')"
 check "Bearer トークンを [token]" assert_contains "$out" "Bearer [token]"
 check "Bearer の値を出さない" assert_not_contains "$out" "abcdef1234567890"
 
-out="$(sanitize 'token ghp_abcdefghijklmnopqrstuvwxyz012345 end')"
+out="$(sanitize "token $GH_TOKEN_FIXTURE end")"
 check "ghp_ トークンを [token]" assert_contains "$out" "[token]"
-check "ghp_ の値を出さない" assert_not_contains "$out" "ghp_abcdef"
+check "ghp_ の値を出さない" assert_not_contains "$out" "ghp_"
 
 out="$(sanitize 'リリース完了: 0123456789abcdef0123456789abcdef01234567')"
 check "通常の行は変えない（commit は残す）" assert_eq "$out" "リリース完了: 0123456789abcdef0123456789abcdef01234567"
@@ -117,12 +122,12 @@ out="$(sanitize "$long")"
 check "長すぎる行は 300 文字に切る" assert_eq "${#out}" "300"
 
 printf '\n== 3. release ログの固定分類行の抽出 ==\n'
-cat >"$TMP/log.txt" <<'EOF'
+cat >"$TMP/log.txt" <<EOF
 展開: 0123456789abcdef0123456789abcdef01234567
 ビルド完了
 npm warn deprecated foo
 リリース失敗: 0123456789abcdef0123456789abcdef01234567
-  DATABASE_URL=postgres://u:p@h/db
+  DATABASE_URL=$DB_SHORT_FIXTURE
 連絡先 a@b.example
 healthz が一致しません（status=ok）
 current を切替: 0123456789abcdef0123456789abcdef01234567
@@ -134,7 +139,7 @@ check "分類外の行は出さない（npm warn）" assert_not_contains "$out" 
 check "分類外の行は出さない（ビルド完了）" assert_not_contains "$out" "ビルド完了"
 check "解決済み選択の行数" assert_eq "$(printf '%s\n' "$out" | wc -l)" "2"
 
-printf '失敗: DATABASE_URL=postgres://u:p@h/db 連絡先 a@b.example\n' >"$TMP/secret.txt"
+printf '失敗: DATABASE_URL=%s 連絡先 a@b.example\n' "$DB_SHORT_FIXTURE" >"$TMP/secret.txt"
 out="$(autofollow_release_diagnostic_lines "$TMP/secret.txt")"
 check "選択行の秘密も伏字（DB URL）" assert_not_contains "$out" "u:p@h"
 check "選択行の秘密も伏字（メール）" assert_not_contains "$out" "a@b.example"
